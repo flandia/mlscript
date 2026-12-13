@@ -57,12 +57,8 @@ class DeadParamElimSolver(val constraintSolver: FlowConstraintSolver, traceLogge
         funProd.params.indices.foreach: i =>
           prodRoots += funProd -> i
       else
-        funProd.params.zipWithIndex.foreach:
-          case (v: ValVar, i) =>
-            val ubs = constraintSolver.AllUpperBounds(v)
-            if ubs.exists(_.isConcreteConsumer) then prodRoots += funProd -> i
-          case (_, i) =>
-            prodRoots += funProd -> i
+        funProd.params.iterator.zipWithIndex.foreach: (v, i) =>
+          if constraintSolver.AllUpperBounds(v).exists(_.isConcreteConsumer) then prodRoots += funProd -> i
 
     for funCons <- funConss do
       if !funCons.canRewrite || funCons.srcs.contains(UnknownProd) then

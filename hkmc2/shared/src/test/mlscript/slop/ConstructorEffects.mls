@@ -28,7 +28,7 @@ fun external() = new External()
 //│ flow-analysis > function external⁰#0 @ <root> -> UnsafeEta
 //│ flow-analysis > function instantiated⁰#0 @ <root> -> Pure
 //│ flow-analysis > function mutable_field⁰#0 @ <root> -> Pure
-//│ flow-analysis > function nested⁰#0 @ <root> -> FieldSel(value_for_nested⁰)
+//│ flow-analysis > function nested⁰#0 @ <root> -> Pure
 //│ flow-analysis > function stored⁰#0 @ <root> -> Pure
 //│ flow-analysis > call print@result⁰#0 @ result¹ -> UnsafeEta
 //│ flow-analysis > <<< effect-analysis results <<<
@@ -46,7 +46,7 @@ fun written() = Written()
 fun observed() = Observed()
 fun callback(run: () -> Int) = Callback(run)
 //│ flow-analysis > >>> effect-analysis results >>>
-//│ flow-analysis > function callback⁰#0 @ <root> -> FieldSel(run_for_callback⁰), UnsafeEta
+//│ flow-analysis > function callback⁰#0 @ <root> -> UnsafeEta
 //│ flow-analysis > function called⁰#0 @ <root> -> UnsafeEta
 //│ flow-analysis > function observed⁰#0 @ <root> -> UnsafeEta
 //│ flow-analysis > function update⁰#0 @ <root> -> UnsafeEta

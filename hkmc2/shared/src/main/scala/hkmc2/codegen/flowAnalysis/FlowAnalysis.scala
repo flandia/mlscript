@@ -280,7 +280,7 @@ extension (c: ValCons)
     */
   def isConcreteConsumer: Bool = c match
     case _: FunCons | _: CtorCons | UnknownCons => true
-    case _: ValVar | NonAffine | Accumulator | _: IntoParam | _: PossibleAccumulator => false
+    case _: ValVar | NonAffine | Accumulator | _: IntoParam | _: PossibleAccumulator | _: Reach => false
 
 final class ValVar(name: Str, sourceSymbol: Opt[Symbol], generatedForFun: Opt[TermSymbol])(using fState: FlowAnalysis.State)
   extends StratVar[ValVar](name, sourceSymbol, generatedForFun)(using fState.eState):
@@ -322,10 +322,12 @@ class FunProd(
   val exprId: FunId,
   val instantiationId: Opt[InstantiationId]
 )(
-  val params: Ls[ValCons],
+  // Each parameter receives argument flows and also supplies the values
+  // that reachability follows in the opposite direction.
+  val params: Ls[ValVar],
   /** The number of leading `params` that are not optional (see `LoweredParamList.paramCountLB`). */
   val requiredParamCount: Int,
-  val restParam: Opt[ValCons],
+  val restParam: Opt[ValVar],
   val res: ValProd,
   val capturedVarUpperbound: ValVar,
   val effect: OptEffVar,
@@ -471,6 +473,23 @@ sealed trait FieldEffect extends EffectAtom:
 final case class FieldSelEff(field: ValVar) extends FieldEffect
 final case class FieldMutEff(field: ValVar) extends FieldEffect
 
+/** Collect the state a function can observe through one of its inputs.
+  * Follow what a value supplies in positive position and what it accepts in
+  * negative position. Only positive occurrences contribute field identities.
+  */
+final case class Reach(reachable: EffVar, positive: Bool) extends ValCons:
+  def flip: Reach = copy(positive = !positive)
+
+/** Expose a body's field effects to its callers only when the function can
+  * reach that slot through its parameters or captures. A fresh cell may leave
+  * through the result without making the allocation itself observable.
+  *
+  * Both inputs feed the same consumer. Whenever either set grows, their
+  * lower bounds hold everything needed to check the affected slot.
+  */
+final case class EffectMask(body: EffVar, reachable: EffVar, latent: EffVar) extends EffCons:
+  def map(f: EffVar => EffVar): EffectMask = EffectMask(f(body), f(reachable), f(latent))
+
 
 /** A solved strategy graph rooted at a strategy variable, reusable through
  *  polymorphic instantiation (see `Instantiator`).
@@ -510,13 +529,16 @@ class FlowPreAnalyzer(val pgrm: Program)(using
   val traceSymbolPrinter = SymbolPrinter(symbolPrinter.dbgScp.nest)
   
   // Records the local definitions and captured variables of the current
-  // nested function/lambda.
+  // function, lambda or constructor.
   // This tracking of captured variables is needed for propagating non-affine
-  // information through FunProds.
+  // information through FunProds and for masking effects at function boundaries.
   private case class CaptureTrackingInfo(
     locallyDefined: MutSet[Symbol],
     captured: LinkedHashSet[Symbol]
-  )
+  ):
+    // Scoped binds a local function by its block member. A reference uses
+    // the term symbol, including forward references before its Define.
+    def defines(sym: Symbol): Bool = locallyDefined(sym) || sym.asBlkMember.exists(locallyDefined)
   private var currentCaptureInfo: Opt[CaptureTrackingInfo] = N
   private var currentAffinityCount = res.affinityCounts
   
@@ -539,7 +561,24 @@ class FlowPreAnalyzer(val pgrm: Program)(using
     val modSymToBms = MutMap.empty[Symbol, BlockMemberSymbol]
     val generatedVars = LinkedHashMap.empty[Symbol, ValVar] // TODO: tighten `Symbol` type!
     val generatedEffects = LinkedHashMap.empty[Symbol, OptEffVar] // TODO: tighten `Symbol` type! // TODO: populate for getters!
-    val capturedVars = LinkedHashMap.empty[FunId, LinkedHashSet[Symbol]]
+    val capturedVars = LinkedHashMap.empty[FunId | ClassSymbol, LinkedHashSet[Symbol]]
+
+    /** Visit the free values available on entry to a function. A named helper
+      * or constructor can use an outer cell on our behalf. Follow its free
+      * values transitively. Its parameter may receive a fresh cell from us,
+      * so including the helper's entire function type would expose that cell.
+      */
+    def foreachCapture(fun: FunId)(f: Symbol => Unit): Unit =
+      val visited = MutSet.empty[Symbol]
+      def visit(owner: FunId | ClassSymbol): Unit =
+        for sym <- capturedVars.getOrElse(owner, Nil) if visited.add(sym) do sym match
+          case t: TermSymbol if rootFunDefns.contains(t) => visit((t, 0))
+          case cls: ClassSymbol =>
+            visit(cls)
+            f(cls) // A closure inside the initializer can also capture this.
+          case v => f(v)
+      visit(fun)
+
     val affinityCounts = MutMap.empty[Symbol, Int].withDefaultValue(0)
     def getEnclosingMatchesForSel(selExprId: ResultId) =
       selToCtxOfSel.get(selExprId).fold(Iterator.empty):
@@ -684,21 +723,18 @@ class FlowPreAnalyzer(val pgrm: Program)(using
     case _: ClassCtorSymbol => ()
     case _ => currentAffinityCount(s) += 1
   
-  private def recordRefInCaptures(l: LocalVarSymbol | TermSymbol): Unit =
-    (l, currentCaptureInfo) match
-    case (_: ClassCtorSymbol, _) | (_, N) => ()
-    case (_, S(capInfo)) =>
-      if !capInfo.locallyDefined.contains(l) then
-        capInfo.captured += l
+  private def recordRefInCaptures(sym: Symbol): Unit =
+    currentCaptureInfo.foreach: info =>
+      if !info.defines(sym) then info.captured += sym
 
-  private def withCaptureInfo(owner: FunId, locallyDefined: MutSet[Symbol])(body: => Any): Unit =
+  private def withCaptureInfo(owner: FunId | ClassSymbol, locallyDefined: MutSet[Symbol])(body: => Any): Unit =
     val outerCapInfo = currentCaptureInfo
     val newCapInfo = CaptureTrackingInfo(locallyDefined, LinkedHashSet.empty)
     currentCaptureInfo = S(newCapInfo)
     body
     currentCaptureInfo = outerCapInfo
     outerCapInfo.foreach: outer =>
-      outer.captured ++= newCapInfo.captured.iterator.filterNot(outer.locallyDefined.contains)
+      outer.captured ++= newCapInfo.captured.iterator.filterNot(outer.defines)
     res.capturedVars(owner) = newCapInfo.captured
   
   override def applyBlock(b: Block): Unit = b match
@@ -776,24 +812,14 @@ class FlowPreAnalyzer(val pgrm: Program)(using
     case Unreachable(_) => ()
   
   override def applyResult(r: Result): Unit = r match
-    case tupSel@PossibleTrackableTupleSelect(_, _) =>
+    case tupSel@PossibleTrackableTupleSelect(ref, _) =>
       res.selToCtxOfSel.addOne(tupSel.uid -> ctxTracker.getAllCtx)
-    case Call(fun, argss) =>
-      applyPath(fun)
-      argss.foreach(_.foreach(applyArg))
-    case Instantiate(mut, cls, argss) =>
-      applyPath(cls)
-      argss.foreach(_.foreach(applyArg))
-    case l: Lambda =>
-      applyLam(l)
-    case Tuple(mut, elems) =>
-      elems.foreach(applyArg)
-    case Record(_, fields) =>
-      fields.foreach:
-        case RcdArg(idx, value) => idx.foreach(applyPath); applyPath(value)
-    case Cast(value, _, _) =>
-      applyResult(value)
-    case p: Path => applyPath(p)
+      applyValueSimpleRef(ref, recordAffinity = false)
+    case _ =>
+      r match
+        case CtorProducer(cls: ClassSymbol, _, _) => recordRefInCaptures(cls)
+        case _ => ()
+      super.applyResult(r)
   
   private def applyValueSimpleRef(v: Value.SimpleRef, recordAffinity: Bool) =
     v.sym match
@@ -807,7 +833,7 @@ class FlowPreAnalyzer(val pgrm: Program)(using
     val Value.MemberRef(_, disamb) = v
     disamb match
     case s: TermSymbol =>
-      recordRefInCaptures(s)
+      if !s.isInstanceOf[ClassCtorSymbol] then recordRefInCaptures(s)
       if recordAffinity then recordAffinityUse(s)
     case _ => ()
   
@@ -823,6 +849,9 @@ class FlowPreAnalyzer(val pgrm: Program)(using
           applyValueMemberRef(v, recordAffinity = false)
       case _ => applyPath(qual)
     case p: (Select | SuperSelect | DynSelect) =>
+      p match
+        case FunRef(f, _) => recordRefInCaptures(f)
+        case _ => ()
       super.applyPath(p)
     case c: Cast => applyResult(c.value)
     case v: Value => applyValue(v)
@@ -830,7 +859,7 @@ class FlowPreAnalyzer(val pgrm: Program)(using
   override def applyValue(v: Value): Unit = v match
     case v@Value.SimpleRef(l) => applyValueSimpleRef(v, recordAffinity = true)
     case v@Value.MemberRef(_, _) => applyValueMemberRef(v, recordAffinity = true)
-    case Value.This(sym) => ()
+    case Value.This(sym) => recordRefInCaptures(sym)
     case Value.Lit(lit) => ()
   
   override def applyFunDefn(fun: FunDefn): Unit =
@@ -861,27 +890,37 @@ class FlowPreAnalyzer(val pgrm: Program)(using
   override def applyDefn(defn: Defn): Unit = defn match
     case defn: FunDefn => applyFunDefn(defn)
     case defn: ValDefn => applyValDefn(defn)
-    case cls@ClsLikeDefn(own, isym, sym, ctorSym, k, paramsOpt, auxParams, parentPath, methods,
-        privateFields, publicFields, preCtor, ctor, mod, bufferable, termCompanion, _)
-    =>
-      isym.asCls.foreach(res.definedClasses += _)
-      parentPath.foreach(applyPath)
+    case cls: ClsLikeDefn =>
+      cls.isym.asCls.foreach(res.definedClasses += _)
+      cls.parentPath.foreach(applyPath)
       cls.methodKeys.valuesIterator.foreach(applyPath)
-      mod.foreach(_.methodKeys.valuesIterator.foreach(applyPath))
+      cls.companion.foreach(_.methodKeys.valuesIterator.foreach(applyPath))
       ctxTracker.inCls(cls):
-        paramsOpt.foreach(applyParamList)
-        auxParams.foreach(applyParamList)
-        privateFields.foreach(tsym => ctxTracker.registerStratVar(tsym, tsym.nme))
-        publicFields.foreach: (_, tsym) =>
+        cls.paramsOpt.foreach(applyParamList)
+        cls.auxParams.foreach(applyParamList)
+        cls.privateFields.foreach(tsym => ctxTracker.registerStratVar(tsym, tsym.nme))
+        cls.publicFields.foreach: (_, tsym) =>
           ctxTracker.registerStratVar(tsym, tsym.nme)
-        methods.foreach(applyFunDefn)
-        ctxTracker.inClsPreCtor(cls):
-          applyBlock(preCtor)
-        ctxTracker.inClsCtor(cls):
-          applyBlock(ctor)
-      for b: ClsLikeBody <- mod do
+        cls.methods.foreach(applyFunDefn)
+        def visitConstructor(): Unit =
+          ctxTracker.inClsPreCtor(cls):
+            applyBlock(cls.preCtor)
+          ctxTracker.inClsCtor(cls):
+            applyBlock(cls.ctor)
+        cls.isym match
+          case owner: ClassSymbol =>
+            val locals = MutSet[Symbol](owner, cls.sym)
+            cls.paramsOpt.foreach(ps => locals ++= ps.paramSyms)
+            cls.auxParams.foreach(ps => locals ++= ps.paramSyms)
+            locals ++= cls.privateFields
+            cls.publicFields.foreach((_, field) => locals += field)
+            withCaptureInfo(owner, locals):
+              parentClass(cls).foreach(recordRefInCaptures)
+              visitConstructor()
+          case _ => visitConstructor()
+      for b: ClsLikeBody <- cls.companion do
         if ctxTracker.isTopLvlLikeModuleCtx then
-          res.modSymToBms(b.isym) = sym
+          res.modSymToBms(b.isym) = cls.sym
         ctxTracker.inMod(b):
           b.privateFields.foreach(tsym => ctxTracker.registerStratVar(tsym, tsym.nme))
           b.publicFields.foreach: (_, tsym) =>
@@ -1052,10 +1091,15 @@ class FlowConstraintsCollector(
   private def generatedEffects(sym: Symbol)(using cc: ConstraintScope): OptEffVar = // TODO: tighten `Symbol` type! // TODO: use at access sites of getters!
     preAnalyzer.res.generatedEffects.getOrElse(sym, unknownEffect).map(cc.variable)
 
-  // * This is for effect analysis. The nonlocal variables that are potentially shared. 
-  // * If a function accesses a nonlocal, it is conservatively considered unsafe for eta-expansion. 
-  private val nonlocals = preAnalyzer.res.capturedVars.valuesIterator.flatten
-    .filterNot(_ == eState.runtimeSymbol).toSet
+  // A captured binding can change independently of any fields of its value.
+  private val mutableCaptures = preAnalyzer.res.capturedVars.valuesIterator.flatten.collect:
+    case sym: LocalVarSymbol if sym.mut => sym
+  .toSet
+
+  // An initializer from another compilation block may access outer bindings
+  // that this block's pre-analysis has never seen.
+  private def isSharedBinding(sym: LocalVarSymbol)(using cc: ConstraintScope): Bool =
+    mutableCaptures(sym) || cc.constructor.exists(_.lookup(sym).isEmpty)
   
   /** [[Instantiator]] instantiates a strategy graph for a function producer
     * ([[FunProd]]), represented by a polymorphic splitting scheme
@@ -1104,6 +1148,8 @@ class FlowConstraintsCollector(
       case c: MarkerConsStrat => c
       case pAcc: PossibleAccumulator => duplicateStratVar(pAcc.s).asPossibleAccumulator
       case iPrm: IntoParam => duplicateStratVar(iPrm.s).asIntoParam
+      case r: Reach => r.copy(reachable = duplicateStratVar(r.reachable))
+      case m: EffectMask => m.map(duplicateStratVar)
 
     private def duplicateStratVar[Var <: Strat](s: StratVar[Var]): Var =
       assert(s.generatedForFun.flatMap(funToSccRep).contains(groupRep))
@@ -1116,9 +1162,9 @@ class FlowConstraintsCollector(
     
     private def duplicateFunProd(p: FunProd): FunProd = copiesOfFunProd.getOrElseUpdate(p, locally:
       val copy = new FunProd(p.exprId, S(newInstantiation(p.instantiationId)))(
-        p.params.map(duplicateConsStrat),
+        p.params.map(duplicateStratVar),
         p.requiredParamCount,
-        p.restParam.map(duplicateConsStrat),
+        p.restParam.map(duplicateStratVar),
         duplicateProdStrat(p.res),
         duplicateStratVar(p.capturedVarUpperbound),
         p.effect.map(duplicateStratVar)
@@ -1184,6 +1230,8 @@ class FlowConstraintsCollector(
       case c: MarkerConsStrat => c
       case pAcc: PossibleAccumulator => copiesOfValVar(pAcc.s).asPossibleAccumulator
       case iPrm: IntoParam => copiesOfValVar(iPrm.s).asIntoParam
+      case r: Reach => r.copy(reachable = copiesOfEffVar(r.reachable))
+      case m: EffectMask => m.map(copiesOfEffVar)
 
     def instantiate(scheme: StratScheme): ValVar =
       // Establish mapping from the scheme's proxy strategy variables to the
@@ -1379,9 +1427,6 @@ class FlowConstraintsCollector(
       case (sym: TermSymbol, _) => S(sym)
       case _: ResultId => N
     val suppressEffect = annotations.exists(_.isInstanceOf[Annot.Pure])
-    val effect: OptEffVar =
-      if suppressEffect then NoEffVar
-      else EffVar.fresh(s"effect_$funLamId", sourceSymbol, cc.forFun)
     params.foreach: ps =>
       cc.constructor.foreach(call => ps.allParams.foreach(p => call.bind(p.sym)))
       ps.restParam.foreach: p =>
@@ -1390,13 +1435,29 @@ class FlowConstraintsCollector(
       // * `null`, a value that is not tracked by the analysis.
       ps.params.drop(ps.paramCountLB).foreach: p =>
         cc.constrain(UnknownProd, generatedVars(p.sym))
+    val (bodyEffect, latentEffect): (OptEffVar, OptEffVar) =
+      if suppressEffect then (NoEffVar, NoEffVar)
+      else
+        val raw = EffVar.fresh(s"body_$funLamId", sourceSymbol, cc.forFun)
+        val reachable = EffVar.fresh(s"reach_$funLamId", sourceSymbol, cc.forFun)
+        val latent = EffVar.fresh(s"effect_$funLamId", sourceSymbol, cc.forFun)
+        val mask = EffectMask(raw, reachable, latent)
+        cc.constrain(raw, mask)
+        cc.constrain(reachable, mask)
+        val input = Reach(reachable, positive = true)
+        // All parameter lists supply inputs to the final body. The captures
+        // of the first list exclude these parameters and include outer values.
+        for ps <- params; p <- ps.allParams do cc.constrain(generatedVars(p.sym), input)
+        preAnalyzer.res.foreachCapture(paramListFunId(0)): sym =>
+          lookupVariable(sym).foreach(cc.constrain(_, input))
+        (raw, latent)
     val funValueStrat = params.zipWithIndex.foldRight[ValProd](res):
       case ((ps, whichParamList), acc) =>
         val plFunId = paramListFunId(whichParamList)
         // A declared curried function runs its body only at the final list.
         // Applying earlier parameter lists only captures arguments and is pure.
         val effectParamList: OptEffVar =
-          if whichParamList == params.size - 1 then effect
+          if whichParamList == params.size - 1 then latentEffect
           else NoEffVar
         val capUB = ValVar.fresh(s"cap_ub_$plFunId", N, cc.forFun)
         for
@@ -1414,7 +1475,7 @@ class FlowConstraintsCollector(
     
     given ctx: Ctx = Ctx(
       result = res,
-      fun = S(FunCtx(effect, params)),
+      fun = S(FunCtx(bodyEffect, params)),
       suppressEffect = suppressEffect
     )
     processBlock(body)
@@ -1679,8 +1740,8 @@ class FlowConstraintsCollector(
       val rhsStrat = processResult(rhs)
       lhs.match
         case NoSymbol => ()
-        case lhs: (LocalVarSymbol | TermSymbol) =>
-          if nonlocals.contains(lhs) || cc.constructor.exists(_.lookup(lhs).isEmpty) then
+        case lhs: LocalVarSymbol =>
+          if isSharedBinding(lhs) then
             constrainEffect(UnsafeEta)
           cc.constrain(rhsStrat, generatedVars(lhs))
       processBlock(rest)
@@ -1732,7 +1793,7 @@ class FlowConstraintsCollector(
     val instId = cc.instId
     def freshCallEffect(): EffVar =
       val effect = EffVar.fresh("call_effect", N, cc.forFun)
-      // A call's effect contributes to the enclosing function's latent effect.
+      // A function's body receives the call's effects before masking.
       constrainEffect(effect)
       effect
 
@@ -1887,12 +1948,10 @@ class FlowConstraintsCollector(
         case _: TypeAliasSymbol =>
           lastWords("type aliases should not occur as runtime member references")
         generatedVars(disamb)
-      case Value.SimpleRef(sym) =>
-        val captured = sym.isInstanceOf[LocalVarSymbol] && cc.constructor.exists(_.lookup(sym).isEmpty)
-        if nonlocals.contains(sym) || captured then
-          if !ctx.fun.exists(_.isOwnParam(sym)) then
-            constrainEffect(UnsafeEta)
+      case Value.SimpleRef(sym: LocalVarSymbol) if sym.mut && isSharedBinding(sym) =>
+        if !ctx.fun.exists(_.isOwnParam(sym)) then constrainEffect(UnsafeEta)
         generatedVars(sym)
+      case Value.SimpleRef(sym) => generatedVars(sym)
       case Value.This(sym) => cc.constructor.fold[ValProd](UnknownProd)(_.exposeThis(sym))
       case Value.Lit(lit) => UnknownProd
 
@@ -2060,6 +2119,34 @@ class FlowConstraintSolver(
       register(prod)
       register(cons)
       (prod, cons) match
+      case (c: Ctor, r: Reach) =>
+        for f <- c.fields do
+          f.values.foreach(handle(_, r))
+          f.slot.foreach: slot =>
+            // The contents of a mutable slot can flow in both directions.
+            val opposite = r.flip
+            f.values.foreach(handle(_, opposite))
+            if r.positive then
+              handle(slot.readEffect, r.reachable)
+              handle(slot.writeEffect, r.reachable)
+      case (p: FunProd, r: Reach) =>
+        // A callback can return a cell or access it when called. Passing
+        // the callback a cell alone does not make that cell an input.
+        val paramReach = r.flip
+        p.params.foreach(handle(_, paramReach))
+        p.restParam.foreach(handle(_, paramReach))
+        handle(p.res, r)
+        if r.positive then p.effect.foreach(handle(_, r.reachable))
+      case (UnsafeEta, m: EffectMask) =>
+        if m.body.lowerBounds(UnsafeEta) then handle(UnsafeEta, m.latent)
+      case (e: FieldEffect, m: EffectMask) =>
+        // A callback reading this slot can observe the body's write to it.
+        // Match the slot, then preserve the body's read/write distinction.
+        val read = FieldSelEff(e.field)
+        val write = FieldMutEff(e.field)
+        if m.reachable.lowerBounds(read) || m.reachable.lowerBounds(write) then
+          if m.body.lowerBounds(read) then handle(read, m.latent)
+          if m.body.lowerBounds(write) then handle(write, m.latent)
       case (c: Ctor, d: Dtor) =>
         addCtorDst(c, d)
         addDtorSrc(d, c)
@@ -2109,19 +2196,17 @@ class FlowConstraintSolver(
         addFunSrc(c, p)
         val tracksAccumulator = collector.accumulatorTracking
         
-        c.params.take(p.params.size).lazyZip(p.params).foreach: (argC, argP) =>
+        // Pair only supplied fixed arguments. The caller may omit optional
+        // parameters, and extra arguments go to the rest parameter below.
+        c.params.lazyZip(p.params).foreach: (argC, argP) =>
           handle(argC, argP)
-          if tracksAccumulator then argP match
-            case v: ValVar => handle(argC, v.asIntoParam)
-            case _ => ()
+          if tracksAccumulator then handle(argC, argP.asIntoParam)
         for
           restCons <- p.restParam
           arg <- c.params.drop(p.params.size)
         do
           handle(arg, restCons)
-          if tracksAccumulator then restCons match
-            case v: ValVar => handle(arg, v.asIntoParam)
-            case _ => ()
+          if tracksAccumulator then handle(arg, restCons.asIntoParam)
         handle(p.res, c.res)
         // propagate effects
         p.effect.foreach: pe =>
@@ -2230,6 +2315,11 @@ class FlowConstraintSolver(
           d.srcs.foreach(visit)
         case d: Dtor => d.srcs.foreach(visit)
         case e: FieldEffect => visit(e.field)
+        case r: Reach => visit(r.reachable)
+        case m: EffectMask =>
+          visit(m.body)
+          visit(m.reachable)
+          visit(m.latent)
         case p: PossibleAccumulator => visit(p.s)
         case p: IntoParam => visit(p.s)
         case UnsafeEta | _: MarkerProdStrat | _: MarkerConsStrat => ()

@@ -1,0 +1,354 @@
+:.
+:js
+
+#config(inlining: None, liftDefns: Some(LiftDefns), flowBasedOpt: Some(FlowBasedOpt(logEffects: true, mono: true)))
+//│ flow-analysis > >>> effect-analysis results >>>
+//│ flow-analysis > <<< effect-analysis results <<<
+
+class Box(mut val value)
+declare fun opaque(x): Anything
+//│ flow-analysis > >>> effect-analysis results >>>
+//│ flow-analysis > <<< effect-analysis results <<<
+
+
+// init writes to its argument. make passes a fresh box, so it can expand
+// even though init cannot. The returned closure reads the same box.
+:checkIR
+:soir
+:expect 42
+private fun init(b: Box, n) =
+  set b.value = n
+  @affine(0) () => b.value
+private fun make(n) = init(new mut Box(0), n)
+make(42)()
+//│ flow-analysis > >>> effect-analysis results >>>
+//│ flow-analysis > function init⁰#0 @ <root> -> FieldMut(value_for_make⁰)
+//│ flow-analysis > function lambda$⁰#0 @ <root> -> Pure
+//│ flow-analysis > function lambda$⁰#1 @ <root> -> FieldSel(value_for_make⁰)
+//│ flow-analysis > function lambda⁰#0 @ <root> -> FieldSel(value_for_make⁰)
+//│ flow-analysis > function make⁰#0 @ <root> -> Pure
+//│ flow-analysis > call baseCall⁰@result⁴#0 @ <root> -> FieldSel(value_for_make⁰)
+//│ flow-analysis > call init⁰@result²#0 @ <root> -> FieldMut(value_for_make⁰)
+//│ flow-analysis > call lambda$⁰@result¹#0 @ <root> -> Pure
+//│ flow-analysis > call lambda⁰@result⁰#0 @ <root> -> FieldSel(value_for_make⁰)
+//│ flow-analysis > call make⁰@result³#0 @ <root> -> Pure
+//│ flow-analysis > <<< effect-analysis results <<<
+//│ ——————————————| Optimized IR |——————————————————————————————————————————————————————————————————————
+//│ let lambda, lambda$;
+//│ @inline @private @affine(1)
+//│ define lambda$ as fun lambda$⁰(b)() {
+//│   return lambda⁰(b)
+//│ };
+//│ @private @affine(0)
+//│ define lambda as fun lambda⁰(b) {
+//│   return b.value⁰
+//│ };
+//│ @private
+//│ define init⁰ as fun init¹(b, n) {
+//│   set b.value⁰ = n;
+//│   return lambda$⁰(b)
+//│ };
+//│ @private
+//│ define make⁰ as fun make¹(n)() {
+//│   let tmp, eta$res;
+//│   set tmp = new mut Box⁰(0);
+//│   set eta$res = init¹(tmp, n);
+//│   return eta$res()
+//│ };
+//│ return make¹(42)()
+//│ —————————————————| Output |—————————————————————————————————————————————————————————————————————————
+//│ = 42
+
+
+// The first list captures the box for the last one. Mutating a local box
+// in a loop has no visible effect outside sum.
+:checkIR
+:expect 10
+private fun add(b)(n) = set b.Box#value = b.Box#value + n
+private fun sum(n) =
+  let acc = new mut Box(0)
+  let i = 0
+  while i < n do
+    add(acc)(i)
+    set i = i + 1
+  acc.value
+sum(5)
+//│ flow-analysis > >>> effect-analysis results >>>
+//│ flow-analysis > function add⁰#0 @ <root> -> Pure
+//│ flow-analysis > function add⁰#1 @ <root> -> FieldMut(value_for_sum⁰), FieldSel(value_for_sum⁰)
+//│ flow-analysis > function sum⁰#0 @ <root> -> Pure
+//│ flow-analysis > call +⁰@result³#0 @ <root> -> Pure
+//│ flow-analysis > call +⁰@result⁰#0 @ <root> -> Pure
+//│ flow-analysis > call <⁰@result¹#0 @ <root> -> Pure
+//│ flow-analysis > call add⁰@result²#0 @ <root> -> Pure
+//│ flow-analysis > call add⁰@result²#1 @ <root> -> FieldMut(value_for_sum⁰), FieldSel(value_for_sum⁰)
+//│ flow-analysis > call sum⁰@result⁴#0 @ <root> -> Pure
+//│ flow-analysis > <<< effect-analysis results <<<
+//│ = 10
+
+
+// makeCell's fresh result can escape later. The call to opaque stays unsafe,
+// as does any access to the externally supplied parameter.
+:checkIR
+private fun makeCell(n) =
+  let b = new mut Box(0)
+  set b.value = n
+  b
+fun publish(n) = opaque(makeCell(n))
+fun external(b: Box) = b.value
+//│ flow-analysis > >>> effect-analysis results >>>
+//│ flow-analysis > function external⁰#0 @ <root> -> UnsafeEta
+//│ flow-analysis > function makeCell⁰#0 @ <root> -> Pure
+//│ flow-analysis > function publish⁰#0 @ <root> -> UnsafeEta
+//│ flow-analysis > call makeCell⁰@result⁰#0 @ <root> -> Pure
+//│ flow-analysis > call opaque@result¹#0 @ <root> -> UnsafeEta
+//│ flow-analysis > <<< effect-analysis results <<<
+
+
+// An unused callback contributes no effects to the body. The mutable contents
+// of the cycle include the box itself, so reaching the same slot must terminate.
+:checkIR
+:expect 42
+private fun link(b) =
+  set b.Box#value = b
+  b.Box#value
+private fun local(k) =
+  let b = new mut Box(0)
+  let unused = link(b)
+  set b.value = 42
+  b.value
+local(x => opaque(x))
+//│ flow-analysis > >>> effect-analysis results >>>
+//│ flow-analysis > function lambda¹#0 @ <root> -> UnsafeEta
+//│ flow-analysis > function link⁰#0 @ <root> -> FieldMut(value_for_local⁰), FieldSel(value_for_local⁰)
+//│ flow-analysis > function local⁰#0 @ <root> -> Pure
+//│ flow-analysis > call link⁰@result⁰#0 @ <root> -> FieldMut(value_for_local⁰), FieldSel(value_for_local⁰)
+//│ flow-analysis > call local⁰@result²#0 @ <root> -> Pure
+//│ flow-analysis > call opaque@result¹#0 @ <root> -> UnsafeEta
+//│ flow-analysis > <<< effect-analysis results <<<
+//│ = 42
+
+
+// A top-level helper may read state without the wrapper mentioning it.
+// Expanding snapshot would delay this read until after the assignment.
+:checkIR
+:expect 1
+private val shared = new mut Box(1)
+module Access with
+  fun get() = shared.value
+private fun read() = Access.get()
+private fun snapshot() =
+  let before = read()
+  @affine(0) () => before
+let saved = snapshot()
+set shared.value = 9
+saved()
+//│ flow-analysis > >>> effect-analysis results >>>
+//│ flow-analysis > function get⁰#0 @ <root> -> FieldSel(value⁰)
+//│ flow-analysis > function lambda$¹#0 @ <root> -> Pure
+//│ flow-analysis > function lambda$¹#1 @ <root> -> Pure
+//│ flow-analysis > function lambda¹#0 @ <root> -> Pure
+//│ flow-analysis > function read⁰#0 @ <root> -> FieldSel(value⁰)
+//│ flow-analysis > function snapshot⁰#0 @ <root> -> FieldSel(value⁰)
+//│ flow-analysis > call get@result¹#0 @ <root> -> FieldSel(value⁰)
+//│ flow-analysis > call lambda$¹@result³#0 @ <root> -> Pure
+//│ flow-analysis > call lambda¹@result⁰#0 @ <root> -> Pure
+//│ flow-analysis > call read⁰@result²#0 @ <root> -> FieldSel(value⁰)
+//│ flow-analysis > call saved⁰@result⁵#0 @ <root> -> UnsafeEta
+//│ flow-analysis > call snapshot⁰@result⁴#0 @ <root> -> FieldSel(value⁰)
+//│ flow-analysis > <<< effect-analysis results <<<
+//│ = 1
+//│ saved = fun
+//│ shared = Box(9)
+
+
+// The only path from defer to target goes through both constructors.
+// Executing the initializer after the second assignment would leave 9.
+:checkIR
+:expect 42
+private val target = new mut Box(0)
+class Parent(n) with
+  set target.value = n
+class Child(n) extends Parent(n)
+private fun defer() =
+  let ignored = new Child(9)
+  @affine(0) () => 0
+let done = defer()
+set target.value = 42
+done()
+target.value
+//│ flow-analysis > >>> effect-analysis results >>>
+//│ flow-analysis > function defer⁰#0 @ <root> -> FieldMut(value⁰)
+//│ flow-analysis > function lambda¹#0 @ <root> -> Pure
+//│ flow-analysis > call defer⁰@result⁰#0 @ <root> -> FieldMut(value⁰)
+//│ flow-analysis > call done⁰@result¹#0 @ <root> -> UnsafeEta
+//│ flow-analysis > <<< effect-analysis results <<<
+//│ = 42
+//│ done = fun
+//│ target = Box(42)
+
+
+#config(flowBasedOpt: Some(FlowBasedOpt(logEffects: true, mono: false)))
+//│ flow-analysis > >>> effect-analysis results >>>
+//│ flow-analysis > <<< effect-analysis results <<<
+
+// A recursive group captures a cell through another member. The instances
+// copied into observe and the global scope must agree on the same slot.
+:checkIR
+:expect 1
+private val counter = new mut Box(1)
+private fun even(n) = if n < 1 then counter.value else odd(n - 1)
+private fun odd(n) = even(n - 1)
+private fun observe() =
+  let saved = odd(1)
+  @affine(0) () => saved
+let later = observe()
+set counter.value = 9
+later()
+//│ flow-analysis > >>> effect-analysis results >>>
+//│ flow-analysis > function even_odd⁰#0 @ even_odd² -> FieldSel(value⁰)
+//│ flow-analysis > function even_odd⁰#0 @ even¹.even_odd¹ -> FieldSel(value⁰)
+//│ flow-analysis > function even_odd⁰#0 @ observe².odd¹.even_odd¹ -> FieldSel(value⁰)
+//│ flow-analysis > function even_odd⁰#0 @ observe¹.odd¹.even_odd¹ -> FieldSel(value⁰)
+//│ flow-analysis > function even_odd⁰#0 @ odd².even_odd¹ -> FieldSel(value⁰)
+//│ flow-analysis > function even⁰#0 @ even¹ -> FieldSel(value⁰)
+//│ flow-analysis > function lambda$¹#0 @ lambda$³ -> Pure
+//│ flow-analysis > function lambda$¹#0 @ observe².lambda$² -> Pure
+//│ flow-analysis > function lambda$¹#0 @ observe¹.lambda$² -> Pure
+//│ flow-analysis > function lambda$¹#1 @ lambda$³ -> Pure
+//│ flow-analysis > function lambda$¹#1 @ observe².lambda$² -> Pure
+//│ flow-analysis > function lambda$¹#1 @ observe¹.lambda$² -> Pure
+//│ flow-analysis > function lambda¹#0 @ lambda$³.lambda² -> Pure
+//│ flow-analysis > function lambda¹#0 @ lambda³ -> Pure
+//│ flow-analysis > function lambda¹#0 @ observe².lambda$².lambda² -> Pure
+//│ flow-analysis > function lambda¹#0 @ observe¹.lambda$².lambda² -> Pure
+//│ flow-analysis > function observe⁰#0 @ observe² -> FieldSel(value⁰)
+//│ flow-analysis > function observe⁰#0 @ observe¹ -> FieldSel(value⁰)
+//│ flow-analysis > function odd⁰#0 @ observe².odd¹ -> FieldSel(value⁰)
+//│ flow-analysis > function odd⁰#0 @ observe¹.odd¹ -> FieldSel(value⁰)
+//│ flow-analysis > function odd⁰#0 @ odd² -> FieldSel(value⁰)
+//│ flow-analysis > call -⁰@result⁴#0 @ even_odd² -> Pure
+//│ flow-analysis > call -⁰@result⁴#0 @ even¹.even_odd¹ -> Pure
+//│ flow-analysis > call -⁰@result⁴#0 @ observe².odd¹.even_odd¹ -> Pure
+//│ flow-analysis > call -⁰@result⁴#0 @ observe¹.odd¹.even_odd¹ -> Pure
+//│ flow-analysis > call -⁰@result⁴#0 @ odd².even_odd¹ -> Pure
+//│ flow-analysis > call -⁰@result⁵#0 @ even_odd² -> Pure
+//│ flow-analysis > call -⁰@result⁵#0 @ even¹.even_odd¹ -> Pure
+//│ flow-analysis > call -⁰@result⁵#0 @ observe².odd¹.even_odd¹ -> Pure
+//│ flow-analysis > call -⁰@result⁵#0 @ observe¹.odd¹.even_odd¹ -> Pure
+//│ flow-analysis > call -⁰@result⁵#0 @ odd².even_odd¹ -> Pure
+//│ flow-analysis > call <⁰@result³#0 @ even_odd² -> Pure
+//│ flow-analysis > call <⁰@result³#0 @ even¹.even_odd¹ -> Pure
+//│ flow-analysis > call <⁰@result³#0 @ observe².odd¹.even_odd¹ -> Pure
+//│ flow-analysis > call <⁰@result³#0 @ observe¹.odd¹.even_odd¹ -> Pure
+//│ flow-analysis > call <⁰@result³#0 @ odd².even_odd¹ -> Pure
+//│ flow-analysis > call even_odd⁰@result²#0 @ observe².odd¹ -> FieldSel(value⁰)
+//│ flow-analysis > call even_odd⁰@result²#0 @ observe¹.odd¹ -> FieldSel(value⁰)
+//│ flow-analysis > call even_odd⁰@result²#0 @ odd² -> FieldSel(value⁰)
+//│ flow-analysis > call even_odd⁰@result⁷#0 @ even¹ -> FieldSel(value⁰)
+//│ flow-analysis > call lambda$¹@result¹#0 @ observe² -> Pure
+//│ flow-analysis > call lambda$¹@result¹#0 @ observe¹ -> Pure
+//│ flow-analysis > call lambda¹@result⁶#0 @ lambda$³ -> Pure
+//│ flow-analysis > call lambda¹@result⁶#0 @ observe².lambda$² -> Pure
+//│ flow-analysis > call lambda¹@result⁶#0 @ observe¹.lambda$² -> Pure
+//│ flow-analysis > call later⁰@result⁹#0 @ <root> -> UnsafeEta
+//│ flow-analysis > call observe⁰@result⁸#0 @ <root> -> FieldSel(value⁰)
+//│ flow-analysis > call odd⁰@result⁰#0 @ observe² -> FieldSel(value⁰)
+//│ flow-analysis > call odd⁰@result⁰#0 @ observe¹ -> FieldSel(value⁰)
+//│ flow-analysis > <<< effect-analysis results <<<
+//│ = 1
+//│ counter = Box(9)
+//│ later = fun
+
+
+// The sign flips at a callback's argument. An immutable envelope keeps the
+// inner cell negative. A mutable slot can also supply it in positive position.
+:checkIR
+:expect [20, 22]
+class Fixed(val cell)
+class Variable(mut val cell)
+private fun fixed(k) =
+  let b = new mut Box(0)
+  set b.value = 20
+  k(new Fixed(b), b.value)
+private fun variable(k) =
+  let b = new mut Box(0)
+  set b.value = 22
+  k(new Variable(b), b.value)
+[fixed((unused, n) => n), variable((unused, n) => n)]
+//│ flow-analysis > >>> effect-analysis results >>>
+//│ flow-analysis > function fixed⁰#0 @ fixed² -> UnsafeEta
+//│ flow-analysis > function fixed⁰#0 @ fixed¹ -> Pure
+//│ flow-analysis > function lambda³#0 @ lambda⁴ -> Pure
+//│ flow-analysis > function lambda³#0 @ lambda⁶ -> Pure
+//│ flow-analysis > function lambda¹#0 @ lambda² -> Pure
+//│ flow-analysis > function lambda¹#0 @ lambda⁵ -> Pure
+//│ flow-analysis > function variable⁰#0 @ variable² -> UnsafeEta
+//│ flow-analysis > function variable⁰#0 @ variable¹ -> FieldMut(value_for_variable⁰), FieldSel(value_for_variable⁰)
+//│ flow-analysis > call fixed⁰@result²#0 @ <root> -> Pure
+//│ flow-analysis > call k¹@result¹#0 @ variable² -> UnsafeEta
+//│ flow-analysis > call k¹@result¹#0 @ variable¹ -> Pure
+//│ flow-analysis > call k⁰@result⁰#0 @ fixed² -> UnsafeEta
+//│ flow-analysis > call k⁰@result⁰#0 @ fixed¹ -> Pure
+//│ flow-analysis > call variable⁰@result³#0 @ <root> -> FieldMut(value_for_variable⁰), FieldSel(value_for_variable⁰)
+//│ flow-analysis > <<< effect-analysis results <<<
+//│ = [20, 22]
+
+
+#config(liftDefns: None, flowBasedOpt: Some(FlowBasedOpt(logEffects: true, mono: false)))
+//│ flow-analysis > >>> effect-analysis results >>>
+//│ flow-analysis > <<< effect-analysis results <<<
+
+// The parameter of run belongs to the current Action. Each invocation
+// writes one box. An external caller may supply any object.
+:checkIR
+:expect [20, 22]
+class Action(n) with
+  val run = x => set x.Box#value = n
+private val left = new mut Box(0)
+private val right = new mut Box(0)
+private fun invoke(n, b) = new Action(n).run(b)
+invoke(20, left)
+invoke(22, right)
+[left.value, right.value]
+//│ flow-analysis > >>> effect-analysis results >>>
+//│ flow-analysis > function invoke¹#0 @ invoke² -> FieldMut(value¹), UnsafeEta
+//│ flow-analysis > function invoke¹#0 @ invoke³ -> UnsafeEta
+//│ flow-analysis > function invoke¹#0 @ invoke⁰ -> FieldMut(value⁰), UnsafeEta
+//│ flow-analysis > function lambda¹#0 @ Action⁰ -> UnsafeEta
+//│ flow-analysis > function lambda¹#0 @ invoke².result⁰ -> FieldMut(value¹)
+//│ flow-analysis > function lambda¹#0 @ invoke³.result⁰ -> UnsafeEta
+//│ flow-analysis > function lambda¹#0 @ invoke⁰.result⁰ -> FieldMut(value⁰)
+//│ flow-analysis > call invoke¹@result²#0 @ <root> -> FieldMut(value⁰), UnsafeEta
+//│ flow-analysis > call invoke¹@result³#0 @ <root> -> FieldMut(value¹), UnsafeEta
+//│ flow-analysis > call run@result¹#0 @ invoke² -> FieldMut(value¹)
+//│ flow-analysis > call run@result¹#0 @ invoke³ -> UnsafeEta
+//│ flow-analysis > call run@result¹#0 @ invoke⁰ -> FieldMut(value⁰)
+//│ flow-analysis > <<< effect-analysis results <<<
+//│ = [20, 22]
+//│ left = Box(20)
+//│ right = Box(22)
+
+
+// Reaching this through a captured receiver also encounters the same closure.
+:checkIR
+:expect 42
+class Step(mut val n) with
+  val step = () => set this.n = this.n + 1
+private val state = new mut Step(41)
+private fun tick() = state.step()
+tick()
+state.n
+//│ flow-analysis > >>> effect-analysis results >>>
+//│ flow-analysis > function lambda¹#0 @ Step⁰ -> UnsafeEta
+//│ flow-analysis > function lambda¹#0 @ result⁰ -> FieldMut(n⁰), FieldSel(n⁰)
+//│ flow-analysis > function tick⁰#0 @ tick² -> FieldMut(n⁰), FieldSel(n⁰)
+//│ flow-analysis > function tick⁰#0 @ tick¹ -> FieldMut(n⁰), FieldSel(n⁰)
+//│ flow-analysis > call +⁰@result²#0 @ Step⁰ -> Pure
+//│ flow-analysis > call +⁰@result²#0 @ result⁰ -> Pure
+//│ flow-analysis > call step@result¹#0 @ tick² -> FieldMut(n⁰), FieldSel(n⁰)
+//│ flow-analysis > call step@result¹#0 @ tick¹ -> FieldMut(n⁰), FieldSel(n⁰)
+//│ flow-analysis > call tick⁰@result³#0 @ <root> -> FieldMut(n⁰), FieldSel(n⁰)
+//│ flow-analysis > <<< effect-analysis results <<<
+//│ = 42
+//│ state = Step(42)
