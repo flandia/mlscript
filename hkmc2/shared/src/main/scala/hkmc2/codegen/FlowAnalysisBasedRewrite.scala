@@ -352,17 +352,18 @@ end FlowAnalysisBasedRewrite
 object FlowAnalysisBasedRewrite:
   
   
-  def apply(p: Program)(using
+  def apply(p: Program, exposedSymbols: Set[ScopedSymbol])(using
     cfg: Config,
     tl: TL,
     raise: Raise,
     eState: Elaborator.State,
     symbolPrinter: SymbolPrinter,
-  ): Program = cfg.flowBasedOpt.fold(p)(rewriteWith(p, _))
+  ): Program = cfg.flowBasedOpt.fold(p)(rewriteWith(p, exposedSymbols, _))
   
   
   private[codegen] def rewriteWith(
     p: Program,
+    exposedSymbols: Set[ScopedSymbol],
     optCfg: Config.FlowBasedOpt,
     eta: Bool = true,
     dpe: Bool = true,
@@ -379,6 +380,7 @@ object FlowAnalysisBasedRewrite:
     val flowAnalysisRes = mkTl("flow-analysis > ", optCfg.debug).givenIn:
       FlowAnalysis(
         p,
+        exposedSymbols,
         mono = optCfg.mono,
         nonAffineTracking = optCfg.config.effectiveTrackNonAffine,
         accumulatorTracking = optCfg.config.effectiveTrackAccumulator,

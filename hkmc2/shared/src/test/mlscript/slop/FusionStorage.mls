@@ -1,4 +1,5 @@
 :.
+:localPrivateFuns
 :global
 :lift
 :noInline

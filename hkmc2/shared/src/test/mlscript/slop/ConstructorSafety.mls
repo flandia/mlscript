@@ -68,6 +68,7 @@ consume([7, 8])
 //│ = 1
 
 // Constructors with different numbers of fields can both select the same default arm.
+:localPrivateFuns
 :deforest mono
 :expect [3, 3]
 data class One(value: Int)

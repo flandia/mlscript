@@ -198,7 +198,7 @@ end DeforestFusionSolver
 
 
 object Deforest:
-  def apply(p: Program, additionalTopLevelSymbols: Set[LocalVarSymbol])(using
+  def apply(p: Program, exposedSymbols: Set[ScopedSymbol])(using
     cfg: Config,
     tl: TL,
     raise: Raise,
@@ -210,6 +210,7 @@ object Deforest:
     val dCfg = cfg.deforest.getOrElse(lastWords("deforestation is disabled in Config"))
     val flowAnalysisRes = FlowAnalysis(
       p,
+      exposedSymbols,
       mono = dCfg.mono,
       nonAffineTracking = dCfg.effectiveTrackNonAffine,
       accumulatorTracking = dCfg.effectiveTrackAccumulator,
@@ -218,6 +219,6 @@ object Deforest:
     val solver = new DeforestFusionSolver(flowAnalysisRes)
     if !solver.hasWorkToDo then p
     else
-      val rewrite = new DeforestRewriter(solver, additionalTopLevelSymbols)
+      val rewrite = new DeforestRewriter(solver, exposedSymbols.collect { case s: LocalVarSymbol => s })
       rewrite()
 

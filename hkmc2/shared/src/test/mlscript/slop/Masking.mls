@@ -1,4 +1,5 @@
 :.
+:localPrivateFuns
 :js
 
 #config(inlining: None, liftDefns: Some(LiftDefns), flowBasedOpt: Some(FlowBasedOpt(logEffects: true, mono: true)))
@@ -335,20 +336,27 @@ invoke(22, right)
 :expect 42
 class Step(mut val n) with
   val step = () => set this.n = this.n + 1
-private val state = new mut Step(41)
-private fun tick() = state.step()
-tick()
-state.n
+private fun run() =
+  val state = new mut Step(41)
+  fun tick() = state.step()
+  tick()
+  state.n
+run()
 //│ flow-analysis > >>> effect-analysis results >>>
 //│ flow-analysis > function lambda¹#0 @ Step⁰ -> UnsafeEta
-//│ flow-analysis > function lambda¹#0 @ result⁰ -> FieldMut(n⁰), FieldSel(n⁰)
-//│ flow-analysis > function tick⁰#0 @ tick² -> FieldMut(n⁰), FieldSel(n⁰)
-//│ flow-analysis > function tick⁰#0 @ tick¹ -> FieldMut(n⁰), FieldSel(n⁰)
+//│ flow-analysis > function lambda¹#0 @ run².result⁰ -> FieldMut(n_for_run¹), FieldSel(n_for_run¹)
+//│ flow-analysis > function lambda¹#0 @ run⁰.result⁰ -> FieldMut(n_for_run⁰), FieldSel(n_for_run⁰)
+//│ flow-analysis > function run¹#0 @ run² -> UnsafeEta
+//│ flow-analysis > function run¹#0 @ run⁰ -> UnsafeEta
+//│ flow-analysis > function tick⁰#0 @ run² -> FieldMut(n_for_run¹), FieldSel(n_for_run¹)
+//│ flow-analysis > function tick⁰#0 @ run⁰ -> FieldMut(n_for_run⁰), FieldSel(n_for_run⁰)
 //│ flow-analysis > call +⁰@result²#0 @ Step⁰ -> Pure
-//│ flow-analysis > call +⁰@result²#0 @ result⁰ -> Pure
-//│ flow-analysis > call step@result¹#0 @ tick² -> FieldMut(n⁰), FieldSel(n⁰)
-//│ flow-analysis > call step@result¹#0 @ tick¹ -> FieldMut(n⁰), FieldSel(n⁰)
-//│ flow-analysis > call tick⁰@result³#0 @ <root> -> FieldMut(n⁰), FieldSel(n⁰)
+//│ flow-analysis > call +⁰@result²#0 @ run².result⁰ -> Pure
+//│ flow-analysis > call +⁰@result²#0 @ run⁰.result⁰ -> Pure
+//│ flow-analysis > call run¹@result⁴#0 @ <root> -> UnsafeEta
+//│ flow-analysis > call step@result¹#0 @ run² -> FieldMut(n_for_run¹), FieldSel(n_for_run¹)
+//│ flow-analysis > call step@result¹#0 @ run⁰ -> FieldMut(n_for_run⁰), FieldSel(n_for_run⁰)
+//│ flow-analysis > call tick⁰@result³#0 @ run² -> FieldMut(n_for_run¹), FieldSel(n_for_run¹)
+//│ flow-analysis > call tick⁰@result³#0 @ run⁰ -> FieldMut(n_for_run⁰), FieldSel(n_for_run⁰)
 //│ flow-analysis > <<< effect-analysis results <<<
 //│ = 42
-//│ state = Step(42)

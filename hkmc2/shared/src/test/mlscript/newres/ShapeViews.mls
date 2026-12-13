@@ -96,7 +96,7 @@ private fun invalid(x) = if x is instance(value) then value else 0
 //│ ╟── Instance of class 'Box' cannot be used as a constructor pattern.
 //│ ║  l.+2: 	private val instance = Box(17)
 //│ ╙──      	                       ^^^^^^^
-//│ instance = undefined
+//│ instance = Box(17)
 
 // Nor does a partially applied constructor denote the original constructor.
 :e

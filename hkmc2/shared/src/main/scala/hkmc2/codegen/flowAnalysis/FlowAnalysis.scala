@@ -84,6 +84,7 @@ object FlowAnalysis:
   
   def apply(
     pgrm: Program,
+    exposedSymbols: Set[ScopedSymbol],
     mono: Bool,
     nonAffineTracking: Bool,
     accumulatorTracking: Bool,
@@ -93,6 +94,7 @@ object FlowAnalysis:
     val pre = new FlowPreAnalyzer(pgrm)
     val collector = new FlowConstraintsCollector(
       pre,
+      exposedSymbols,
       mono,
       nonAffineTracking,
       accumulatorTracking,
@@ -936,6 +938,7 @@ end FlowPreAnalyzer
 
 class FlowConstraintsCollector(
   val preAnalyzer: FlowPreAnalyzer,
+  exposedSymbols: Set[ScopedSymbol],
   val mono: Bool,
   val nonAffineTracking: Bool,
   val accumulatorTracking: Bool,
@@ -1384,16 +1387,20 @@ class FlowConstraintsCollector(
           if mono || stratVar.generatedForFun.isEmpty
         do cc.constrain(stratVar, NonAffine)
 
+      // The worksheet displays even private values and later blocks can
+      // call private functions using their original calling convention.
+      def exposed(d: Defn): Bool = (d.visibility is Visibility.Public) || exposedSymbols(d.sym)
+
       for
         (tsym, defn) <- preAnalyzer.res.rootValDefns
-        if defn.visibility is Visibility.Public
+        if exposed(defn)
       do
         cc.constrain(generatedVars(tsym), UnknownCons)
 
       if mono then
         for
           (_, fun) <- preAnalyzer.res.rootFunDefns
-          if fun.visibility is Visibility.Public
+          if exposed(fun)
         do
           cc.constrain(generatedVars(fun.dSym), UnknownCons)
       else
