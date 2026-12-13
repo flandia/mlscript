@@ -42,12 +42,22 @@ object EffectAnalysis:
         case other => s"call $other@${exprId.showRefSite}"
       s"$call#$whichArgList @ ${id.instId.showInstId}"
     
+    def showEffect(effect: OptEffVar): Str =
+      def showField(field: ValVar): Str = symbolPrinter.printSymbol(field).stripPrefix("assigned_")
+      effect.fold("Pure"): v =>
+        if v.lowerBounds.isEmpty then "Pure"
+        else v.lowerBounds.iterator.collect:
+          case UnsafeEta => "UnsafeEta"
+          case FieldSelEff(field) => s"FieldSel(${showField(field)})"
+          case FieldMutEff(field) => s"FieldMut(${showField(field)})"
+        .toList.sorted.mkString(", ")
+
     tl.log(">>> effect-analysis results >>>")
     solver.functionEffectVars.iterator.map: (id, effect) =>
-      s"${showFunction(id)} -> ${summarize(effect)}"
+      s"${showFunction(id)} -> ${showEffect(effect)}"
     .toSeq.sorted.foreach(tl.log(_))
     solver.callEffectVars.iterator.map: (id, effect) =>
-      s"${showCall(id)} -> ${summarize(effect)}"
+      s"${showCall(id)} -> ${showEffect(effect)}"
     .toSeq.sorted.foreach(tl.log(_))
     tl.log("<<< effect-analysis results <<<")
   end logResults

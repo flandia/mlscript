@@ -1,0 +1,79 @@
+:.
+:js
+
+#config(inlining: None, liftDefns: Some(LiftDefns), flowBasedOpt: Some(FlowBasedOpt(logEffects: true, mono: true)))
+//│ flow-analysis > >>> effect-analysis results >>>
+//│ flow-analysis > <<< effect-analysis results <<<
+
+class A(mut val x)
+class B(mut val x)
+//│ flow-analysis > >>> effect-analysis results >>>
+//│ flow-analysis > <<< effect-analysis results <<<
+
+// The explicit owner of a selection does not make a JavaScript type test.
+:checkIR
+:expect [1, 42]
+private fun snapshot(b) =
+  let previous = b.A#x
+  @affine(0) () => previous
+private fun update(b) =
+  let before = snapshot(b)
+  set b.B#x = 42
+  [before(), b.A#x]
+update(new mut B(1))
+//│ flow-analysis > >>> effect-analysis results >>>
+//│ flow-analysis > function lambda$⁰#0 @ <root> -> Pure
+//│ flow-analysis > function lambda$⁰#1 @ <root> -> Pure
+//│ flow-analysis > function lambda⁰#0 @ <root> -> Pure
+//│ flow-analysis > function snapshot⁰#0 @ <root> -> UnsafeEta
+//│ flow-analysis > function update⁰#0 @ <root> -> FieldMut(x⁰), UnsafeEta
+//│ flow-analysis > call before⁰@result³#0 @ <root> -> Pure
+//│ flow-analysis > call lambda$⁰@result¹#0 @ <root> -> Pure
+//│ flow-analysis > call lambda⁰@result⁰#0 @ <root> -> Pure
+//│ flow-analysis > call snapshot⁰@result²#0 @ <root> -> UnsafeEta
+//│ flow-analysis > call update⁰@result⁴#0 @ <root> -> FieldMut(x⁰), UnsafeEta
+//│ flow-analysis > <<< effect-analysis results <<<
+//│ = [1, 42]
+
+
+// Reassigning the scrutinee invalidates the check made on entry to this arm.
+:checkIR
+:expect 42
+private fun replace(first, other) =
+  let v = first
+  if v is A then
+    set v = other
+    set other.B#x = 42
+    v.A#x
+  else 0
+replace(new A(0), new mut B(1))
+//│ flow-analysis > >>> effect-analysis results >>>
+//│ flow-analysis > function replace⁰#0 @ <root> -> FieldMut(x⁰), UnsafeEta
+//│ flow-analysis > call replace⁰@result⁰#0 @ <root> -> FieldMut(x⁰), UnsafeEta
+//│ flow-analysis > <<< effect-analysis results <<<
+//│ = 42
+
+
+#config(liftDefns: None)
+//│ flow-analysis > >>> effect-analysis results >>>
+//│ flow-analysis > <<< effect-analysis results <<<
+
+// The replacement can also happen inside a closure.
+:checkIR
+:expect 42
+private fun replaceViaCall(first, other) =
+  let v = first
+  fun swap() = set v = other
+  if v is A then
+    swap()
+    set other.B#x = 42
+    v.A#x
+  else 0
+replaceViaCall(new A(0), new mut B(1))
+//│ flow-analysis > >>> effect-analysis results >>>
+//│ flow-analysis > function replaceViaCall⁰#0 @ <root> -> FieldMut(x⁰), UnsafeEta
+//│ flow-analysis > function swap⁰#0 @ <root> -> UnsafeEta
+//│ flow-analysis > call replaceViaCall⁰@result¹#0 @ <root> -> FieldMut(x⁰), UnsafeEta
+//│ flow-analysis > call swap⁰@result⁰#0 @ <root> -> UnsafeEta
+//│ flow-analysis > <<< effect-analysis results <<<
+//│ = 42

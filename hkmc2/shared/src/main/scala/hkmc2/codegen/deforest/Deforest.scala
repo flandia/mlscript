@@ -96,7 +96,7 @@ class DeforestFusionSolver(val constraintSolver: FlowConstraintSolver)(using Con
         case CtorProducer(_, argss, selectedFrom) => ctor.canRewrite && ctor.canElide &&
           selectedFrom.forall(_.isPure) && ctor.argumentFields.size == argss.iterator.map(_.size).sum
         case _ => false
-      if !canSkipConstruction || dests.exists(_.isInstanceOf[MarkerConsStrat]) then
+      if !canSkipConstruction || dests.exists(_.isInstanceOf[MarkerConsStrat | FieldMut]) then
         N
       else
         val (dtors, sels) = dests.partitionMap:
@@ -141,7 +141,8 @@ class DeforestFusionSolver(val constraintSolver: FlowConstraintSolver)(using Con
     // as `c`'s fields keep their declared types
     def storedCtorsKeptUnfused(c: Ctor): Iterator[Ctor] =
       for
-        (field, arg) <- c.fields.iterator
+        field <- c.fields.iterator
+        arg <- field.values
         stored <- arg match
           case stored: Ctor => Iterator.single(stored)
           case v: ValVar => v.lowerBounds.iterator.collect:
@@ -149,7 +150,7 @@ class DeforestFusionSolver(val constraintSolver: FlowConstraintSolver)(using Con
           case _ => Iterator.empty
         // Only match fusion replaces a producer with a closure. Unmergeable producers
         // are already roots; field-projection fusion stays conservative at storage boundaries.
-        if !stored.dsts.exists(_.isInstanceOf[Dtor]) || field.erasedFieldType.exists: tpe =>
+        if !stored.dsts.exists(_.isInstanceOf[Dtor]) || field.name.erasedFieldType.exists: tpe =>
           !ErasedType.needsCast(
             ErasedType.Function(S(false)).canonicalize,
             tpe.canonicalize).contains(false)

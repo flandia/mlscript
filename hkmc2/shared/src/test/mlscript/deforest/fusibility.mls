@@ -60,6 +60,7 @@ fun c(p) =
   cl() + cl()
 c(AA(7))
 //│ deforest > >>> non-affine syms >>>
+//│ deforest > assigned_x⁰
 //│ deforest > call_res_for_c¹
 //│ deforest > call_res_for_c⁰
 //│ deforest > cap_ub_(term:c,0)_for_c⁰
@@ -112,6 +113,7 @@ fun c(x) = if x is AA(_) then 0
 let p = AA(10) in
   c(p) + c(p)
 //│ deforest > >>> non-affine syms >>>
+//│ deforest > assigned_x⁰
 //│ deforest > cap_ub_(term:c,0)_for_c⁰
 //│ deforest > p¹
 //│ deforest > <<< non-affine syms <<<
@@ -124,6 +126,7 @@ fun c(p) = if p is AA(v) then v
 fun apply(f, x) = f(x) + f(x)
 apply(c, AA(3))
 //│ deforest > >>> non-affine syms >>>
+//│ deforest > assigned_x⁰
 //│ deforest > c_for_c⁰
 //│ deforest > cap_ub_(term:apply,0)_for_apply⁰
 //│ deforest > cap_ub_(term:c,0)_for_c¹
@@ -143,6 +146,7 @@ apply(c, AA(3))
 fun c(k, x) = if k is AA(_) then x.AA#x + x.AA#x + x.AA#x
 c(AA(0), AA(3))
 //│ deforest > >>> non-affine syms >>>
+//│ deforest > assigned_x⁰
 //│ deforest > cap_ub_(term:c,0)_for_c⁰
 //│ deforest > tmp⁰
 //│ deforest > x_for_c¹
@@ -167,6 +171,7 @@ c(AA(1))
 //│ deforest > >>> non-affine syms >>>
 //│ deforest > _d$_for__d$⁰
 //│ deforest > _d_for__d⁰
+//│ deforest > assigned_x⁰
 //│ deforest > cap_ub_(term:_d$,0)_for__d$⁰
 //│ deforest > cap_ub_(term:_d$,1)_for__d$⁰
 //│ deforest > cap_ub_(term:_d,0)_for__d⁰
@@ -187,6 +192,9 @@ fun c2(x) = if x is AA(AA(_)) then 1 else 0
 let p = AA(AA(AA(10))) in
   c1(p) + c2(p)
 //│ deforest > >>> non-affine syms >>>
+//│ deforest > assigned_x²
+//│ deforest > assigned_x¹
+//│ deforest > assigned_x⁰
 //│ deforest > cap_ub_(term:c1,0)_for_c1⁰
 //│ deforest > cap_ub_(term:c2,0)_for_c2⁰
 //│ deforest > p¹
@@ -206,6 +214,8 @@ fun c2(p) = if p is Many(Once(v)) then v
 fun apply(f, g, p) = f(p) + g(p)
 apply(c1, c2, Many(Once(10)))
 //│ deforest > >>> non-affine syms >>>
+//│ deforest > assigned_x¹
+//│ deforest > assigned_x⁰
 //│ deforest > cap_ub_(term:apply,0)_for_apply⁰
 //│ deforest > cap_ub_(term:c1,0)_for_c1⁰
 //│ deforest > cap_ub_(term:c2,0)_for_c2⁰
@@ -228,6 +238,8 @@ nest_consume(nest_pickB, nest_prod(10))
 //│ deforest > >>> non-affine syms >>>
 //│ deforest > arg$AA$0$_for_nest_consume¹
 //│ deforest > arg$AA$0$_for_nest_consume⁰
+//│ deforest > assigned_x_for_nest_prod¹
+//│ deforest > assigned_x_for_nest_prod⁰
 //│ deforest > cap_ub_(term:nest_consume,0)_for_nest_consume⁰
 //│ deforest > cap_ub_(term:nest_pickB,0)_for_nest_pickB¹
 //│ deforest > cap_ub_(term:nest_pickB,0)_for_nest_pickB⁰
@@ -425,6 +437,8 @@ fun alias_then_patmat(x) =
   if x is Cons(a, b) then a + b + y.Cons#h
 alias_then_patmat(Cons(12, 13))
 //│ deforest > >>> non-affine syms >>>
+//│ deforest > assigned_h⁰
+//│ deforest > assigned_t⁰
 //│ deforest > cap_ub_(term:alias_then_patmat,0)_for_alias_then_patmat⁰
 //│ deforest > tmp⁵
 //│ deforest > x_for_alias_then_patmat¹
@@ -466,6 +480,7 @@ fun foo(a) =
       f() + f()
 foo of AA of () => 1
 //│ deforest > >>> non-affine syms >>>
+//│ deforest > assigned_x⁰
 //│ deforest > cap_ub_(term:foo,0)_for_foo⁰
 //│ deforest > cap_ub_(term:lambda,0)_for_lambda¹
 //│ deforest > cap_ub_(term:lambda,0)_for_lambda⁰
@@ -499,6 +514,7 @@ fun c(p) =
   cl() + cl()
 c(mk(7))
 //│ deforest > >>> non-affine syms >>>
+//│ deforest > assigned_x_for_mk⁰
 //│ deforest > call_res_for_c¹
 //│ deforest > call_res_for_c⁰
 //│ deforest > call_res_for_expensive_for_mk⁰
@@ -565,6 +581,7 @@ fun c(p, q) =
   cl() + cl()
 c(AA(7), AA(8))
 //│ deforest > >>> non-affine syms >>>
+//│ deforest > assigned_x⁰
 //│ deforest > call_res_for_c¹
 //│ deforest > call_res_for_c⁰
 //│ deforest > cap_ub_(term:c,0)_for_c⁰
@@ -601,6 +618,7 @@ fun c(p) =
   cl() + cl()
 c(mk(7))
 //│ deforest > >>> non-affine syms >>>
+//│ deforest > assigned_x_for_mk⁰
 //│ deforest > call_res_for_c¹
 //│ deforest > call_res_for_c⁰
 //│ deforest > call_res_for_expensive_for_mk⁰
@@ -682,6 +700,7 @@ fun mk(x) = AA(expensive(x))
 fun c(p) = callTwice(() => if p is AA(v) then v)
 c(mk(7))
 //│ deforest > >>> non-affine syms >>>
+//│ deforest > assigned_x_for_mk⁰
 //│ deforest > call_res_for_expensive_for_mk⁰
 //│ deforest > call_res_for_mk⁰
 //│ deforest > call_res⁰
