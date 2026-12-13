@@ -1,0 +1,189 @@
+:.
+:js
+
+#config(inlining: None, liftDefns: Some(LiftDefns), flowBasedOpt: Some(FlowBasedOpt(logEffects: true, mono: false)))
+//│ flow-analysis > >>> effect-analysis results >>>
+//│ flow-analysis > <<< effect-analysis results <<<
+
+class Cell(mut val amount)
+class Mailbox(mut val saved)
+//│ flow-analysis > >>> effect-analysis results >>>
+//│ flow-analysis > <<< effect-analysis results <<<
+
+
+// All four invocations write and read a fresh cell. Giving it to a callback
+// puts the cell in a negative position. Returning it or reading it also puts
+// it in a positive position. Publishing it affects a different slot, saved.
+:checkIR
+:expect [42, 42, 42, 42]
+private val mailbox = new mut Mailbox(new Cell(0))
+private fun offer(k) =
+  let c = new mut Cell(0)
+  set c.amount = 42
+  k(c, c.amount)
+private val ignored = offer((c, n) => n)
+offer((c, n) => set mailbox.saved = c)
+private val returned = offer((c, n) => c)
+private val readBack = offer((c, n) => c.Cell#amount)
+[ignored, mailbox.saved.Cell#amount, returned.Cell#amount, readBack]
+//│ flow-analysis > >>> effect-analysis results >>>
+//│ flow-analysis > function lambda²#0 @ lambda³ -> FieldMut(saved⁰)
+//│ flow-analysis > function lambda²#0 @ lambda⁹ -> FieldMut(saved⁰)
+//│ flow-analysis > function lambda⁰#0 @ lambda¹ -> Pure
+//│ flow-analysis > function lambda⁰#0 @ lambda⁸ -> Pure
+//│ flow-analysis > function lambda⁴#0 @ lambda¹⁰ -> Pure
+//│ flow-analysis > function lambda⁴#0 @ lambda⁵ -> Pure
+//│ flow-analysis > function lambda⁶#0 @ lambda¹¹ -> UnsafeEta
+//│ flow-analysis > function lambda⁶#0 @ lambda⁷ -> FieldSel(amount_for_offer¹)
+//│ flow-analysis > function offer⁰#0 @ offer² -> FieldMut(saved⁰)
+//│ flow-analysis > function offer⁰#0 @ offer³ -> FieldMut(amount_for_offer⁰), FieldSel(amount_for_offer⁰)
+//│ flow-analysis > function offer⁰#0 @ offer¹ -> Pure
+//│ flow-analysis > function offer⁰#0 @ offer⁴ -> FieldMut(amount_for_offer¹), FieldSel(amount_for_offer¹)
+//│ flow-analysis > function offer⁰#0 @ offer⁵ -> UnsafeEta
+//│ flow-analysis > call k⁰@result⁰#0 @ offer² -> FieldMut(saved⁰)
+//│ flow-analysis > call k⁰@result⁰#0 @ offer³ -> Pure
+//│ flow-analysis > call k⁰@result⁰#0 @ offer¹ -> Pure
+//│ flow-analysis > call k⁰@result⁰#0 @ offer⁴ -> FieldSel(amount_for_offer¹)
+//│ flow-analysis > call k⁰@result⁰#0 @ offer⁵ -> UnsafeEta
+//│ flow-analysis > call offer⁰@result²#0 @ <root> -> FieldMut(saved⁰)
+//│ flow-analysis > call offer⁰@result³#0 @ <root> -> FieldMut(amount_for_offer⁰), FieldSel(amount_for_offer⁰)
+//│ flow-analysis > call offer⁰@result¹#0 @ <root> -> Pure
+//│ flow-analysis > call offer⁰@result⁴#0 @ <root> -> FieldMut(amount_for_offer¹), FieldSel(amount_for_offer¹)
+//│ flow-analysis > <<< effect-analysis results <<<
+//│ = [42, 42, 42, 42]
+//│ ignored = 42
+//│ mailbox = Mailbox(Cell(42))
+//│ readBack = 42
+//│ returned = Cell(42)
+
+
+#config(flowBasedOpt: Some(FlowBasedOpt(logEffects: false, mono: false)))
+
+// The callback can supply the cell or read it on the wrapper's behalf.
+// In both cases, postponing the read past the assignment would give 9.
+:checkIR
+:expect [20, 22]
+private val left = new mut Cell(20)
+private val right = new mut Cell(22)
+private fun snapshot(k) =
+  let n = k()
+  @affine(0) () => n
+private fun snapshotViaResult(k) =
+  let n = k().Cell#amount
+  @affine(0) () => n
+private val read = snapshot(() => left.amount)
+private val give = snapshotViaResult(() => right)
+set left.amount = 9
+set right.amount = 9
+[read(), give()]
+//│ = [20, 22]
+//│ give = fun
+//│ left = Cell(9)
+//│ read = fun
+//│ right = Cell(9)
+
+
+#config(flowBasedOpt: Some(FlowBasedOpt(logEffects: false, debugDce: true, mono: false)))
+//│ dead-constructor-elim > >>> dead-constructor-elim results >>>
+//│ dead-constructor-elim > <<< dead-constructor-elim results <<<
+
+// Discarding a result says nothing about the effects of the callback.
+// Only the first update has no reader. The last box escapes to its caller.
+:checkIR
+:soir
+:expect [20, 22]
+private val published = new mut Cell(0)
+private fun withCell(n, k) =
+  let c = new mut Cell(0)
+  set c.amount = n
+  k(c)
+withCell(7, c => 0)
+withCell(20, c => set published.amount = c.Cell#amount)
+private val observed = withCell(22, c => c)
+[published.amount, observed.Cell#amount]
+//│ dead-constructor-elim > >>> dead-constructor-elim results >>>
+//│ dead-constructor-elim > eliminable write: c.amount
+//│ dead-constructor-elim > <<< dead-constructor-elim results <<<
+//│ ——————————————| Optimized IR |——————————————————————————————————————————————————————————————————————
+//│ let tmp, lambda, lambda1, tmp1, withCell$withCell, lambda$lambda;
+//│ @private @private
+//│ define withCell$withCell as fun withCell$withCell⁰(k) {
+//│   do new mut Cell⁰(0);
+//│   return k()
+//│ };
+//│ @private
+//│ define lambda$lambda as fun lambda$lambda⁰() {
+//│   return 0
+//│ };
+//│ @private
+//│ define withCell⁰ as fun withCell¹(n, k) {
+//│   let c;
+//│   set c = new mut Cell⁰(0);
+//│   set c.amount⁰ = n;
+//│   return k(c)
+//│ };
+//│ set tmp = new mut Cell⁰(0);
+//│ @private
+//│ define published⁰ as val published¹ = tmp;
+//│ do withCell$withCell⁰(lambda$lambda⁰);
+//│ define lambda as fun lambda⁰(c) {
+//│   set published¹.amount⁰ = c.amount⁰;
+//│   return runtime⁰.Unit⁰
+//│ };
+//│ do withCell¹(20, lambda⁰);
+//│ define lambda1 as fun lambda¹(c) {
+//│   return c
+//│ };
+//│ set tmp1 = withCell¹(22, lambda¹);
+//│ @private
+//│ define observed⁰ as val observed¹ = tmp1;
+//│ return [published¹.amount⁰, observed¹.amount⁰]
+//│ —————————————————| Output |—————————————————————————————————————————————————————————————————————————
+//│ = [20, 22]
+//│ observed = Cell(22)
+//│ published = Cell(20)
+
+
+#config(flowBasedOpt: Some(FlowBasedOpt(logEffects: false, debugDce: false, debugEta: true, mono: false)))
+//│ eta-expansion > >>> eta-expansion targets shapes >>>
+//│ eta-expansion > <<< eta-expansion targets shapes <<<
+
+// Only the first continuation returns an affine closure independent of the
+// fresh cell. The last closure reads the cell later, through its latent effect.
+:checkIR
+:expect [11, 12, 13, 42]
+private fun build(k) =
+  let c = new mut Cell(0)
+  set c.amount = 42
+  k(c)
+private val once = build(c => @affine(0) (n) => n)
+private val many = build(c => n => n)
+private val deferred = build(c => @affine(0) (n) => c.Cell#amount)
+[once(11), many(12), many(13), deferred(0)]
+//│ eta-expansion > >>> eta-expansion targets shapes >>>
+//│ eta-expansion > build⁰#0 @ build¹: [1, 1]
+//│ eta-expansion > lambda²#0 @ lambda³: [1, 1]
+//│ eta-expansion > lambda⁴#0 @ lambda⁵: [1, 1]
+//│ eta-expansion > lambda²#0 @ lambda⁶: [1, 1]
+//│ eta-expansion > lambda⁴#0 @ lambda⁷: [1, 1]
+//│ eta-expansion > <<< eta-expansion targets shapes <<<
+//│ = [11, 12, 13, 42]
+//│ deferred = fun
+//│ many = fun
+//│ once = fun
+
+
+// The setup is pure. Both calls must still operate on one allocation.
+:checkIR
+:expect [20, 42]
+private fun counter() =
+  let c = new mut Cell(0)
+  n =>
+    set c.amount = c.amount + n
+    c.amount
+private val add = counter()
+[add(20), add(22)]
+//│ eta-expansion > >>> eta-expansion targets shapes >>>
+//│ eta-expansion > <<< eta-expansion targets shapes <<<
+//│ = [20, 42]
+//│ add = fun
