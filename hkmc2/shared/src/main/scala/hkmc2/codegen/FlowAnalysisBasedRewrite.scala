@@ -197,9 +197,9 @@ class FlowAnalysisBasedRewrite(
       end rewriteArgs
       
       r match
-      case ctorSite@CtorProducer(_, args, selectedFrom)
+      case ctorSite@CtorProducer(_, argss, selectedFrom)
         if deadConstructorElimSolver.deadCtors.contains(ConcreteId(ctorSite.uid, instId)) =>
-        (args.reverseIterator.map(_.value) ++ selectedFrom)
+        (argss.reverseIterator.flatMap(_.reverseIterator).map(_.value) ++ selectedFrom)
           .filterNot(_.isPure)
           .foldLeft(k(Value.Lit(Tree.UnitLit(false))(ctorSite.toLoc))): (rest, p) =>
             applyPath(p)(Assign.discard(_, rest))

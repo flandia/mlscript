@@ -1,0 +1,215 @@
+:.
+:js
+
+#config(inlining: None, liftDefns: Some(LiftDefns), flowBasedOpt: Some(FlowBasedOpt(debugDpe: true, mono: false)))
+//│ dead-param-elim > >>> dead-param-elim results >>>
+//│ dead-param-elim > <<< dead-param-elim results <<<
+
+
+// The parent receives its arguments in reverse order. Only the second argument of
+// choose flows into the inherited field. The other field comes from a body definition.
+:checkIR
+:expect [22, 20]
+class Parent(val answer, val other)
+class Reversed(first, second) extends Parent(second, first)
+class Alias(input) { val answer = input }
+private fun choose(x, y) = Reversed(x, y).answer()
+private fun invoke(x) = Alias(x).answer()
+[choose(() => 0, () => 22), invoke(() => 20)]
+//│ dead-param-elim > >>> dead-param-elim results >>>
+//│ dead-param-elim > choose⁰#0 @ choose¹ -> eliminable: {0}
+//│ dead-param-elim > <<< dead-param-elim results <<<
+//│ = [22, 20]
+
+
+// The two analyses of the same constructor disagree on which argument is dead.
+// Both callbacks have to keep the calling convention of the shared call site.
+:checkIR
+:expect [20, 22]
+class Apply(k) { val result = k(20, 22) }
+private fun first(a, b) = a
+private fun second(a, b) = b
+private fun run(k) = Apply(k).result
+[run(first), run(second)]
+//│ dead-param-elim > >>> dead-param-elim results >>>
+//│ dead-param-elim > <<< dead-param-elim results <<<
+//│ = [20, 22]
+
+
+#config(flowBasedOpt: Some(FlowBasedOpt(debugDpe: false, logEffects: true, mono: false)))
+//│ flow-analysis > >>> effect-analysis results >>>
+//│ flow-analysis > <<< effect-analysis results <<<
+
+
+// The callback effect belongs to the allocation that invokes it.
+:checkIR
+:expect [1, 42]
+let count = 0
+class Invoke(k) { val result = k() }
+private fun use(k) =
+  let unused = Invoke(k)
+  42
+private fun bump() = set count += 1
+let answer = use(() => 0)
+use(bump)
+[count, answer]
+//│ flow-analysis > >>> effect-analysis results >>>
+//│ flow-analysis > function bump⁰#0 @ bump² -> UnsafeEta
+//│ flow-analysis > function bump⁰#0 @ bump¹ -> UnsafeEta
+//│ flow-analysis > function lambda⁰#0 @ lambda² -> Pure
+//│ flow-analysis > function lambda⁰#0 @ lambda¹ -> Pure
+//│ flow-analysis > function use⁰#0 @ use² -> UnsafeEta
+//│ flow-analysis > function use⁰#0 @ use³ -> UnsafeEta
+//│ flow-analysis > function use⁰#0 @ use¹ -> Pure
+//│ flow-analysis > call +⁰@result²#0 @ bump² -> Pure
+//│ flow-analysis > call +⁰@result²#0 @ bump¹ -> Pure
+//│ flow-analysis > call k@result⁰#0 @ Invoke⁰ -> UnsafeEta
+//│ flow-analysis > call k@result⁰#0 @ use².result¹ -> UnsafeEta
+//│ flow-analysis > call k@result⁰#0 @ use³.result¹ -> UnsafeEta
+//│ flow-analysis > call k@result⁰#0 @ use¹.result¹ -> Pure
+//│ flow-analysis > call use⁰@result³#0 @ <root> -> Pure
+//│ flow-analysis > call use⁰@result⁴#0 @ <root> -> UnsafeEta
+//│ flow-analysis > <<< effect-analysis results <<<
+//│ = [1, 42]
+//│ answer = 42
+//│ count = 1
+
+
+#config(flowBasedOpt: None)
+
+
+// Neither end of a fusion can depend on a copy of a constructor body. A match
+// inside it keeps the outer argument, and a match outside keeps the inner Box.
+:checkIR
+:deforest
+:expect [20, 22]
+data class Box(value)
+class Read(box) { val result = if box is Box(x) then x else 0 }
+class Wrap(n) { val result = Box(n) }
+private fun read(x) = if x is Box(n) then n else 0
+[Read(Box(20)).result, read(Wrap(22).result)]
+//│ deforest > >>> fusing >>>
+//│ deforest > <<< fusing <<<
+//│ = [20, 22]
+
+
+#config(flowBasedOpt: Some(FlowBasedOpt(mono: true)))
+
+// An explicit owner does not check the receiver's class at runtime.
+// Reading the shared property keeps the allocation of B alive.
+:checkIR
+:expect 42
+class A(val x)
+class B(val x)
+private fun select(o) = o.A#x
+select(new B(42))
+//│ = 42
+
+
+// The parent's assignment calls the subclass setter before its backing
+// field exists. Even an unused allocation must still raise that error.
+:checkIR
+:re
+class Base with
+  open mut val value = 1
+class Sub extends Base with
+  override mut val value = 2
+private fun run() =
+  let unused = new Sub
+  42
+run()
+//│ ═══[RUNTIME ERROR] TypeError: Cannot write private member #value to an object whose class did not declare it
+
+
+#config(flowBasedOpt: None)
+
+// The default arm handles an ordinary function. Fusing the C branch
+// would call that function as though it were the replacement for C.
+:checkIR
+:deforest mono
+:expect [1, 2]
+class C
+private fun other() = 99
+private fun consume(x) = if x is C then 1 else 2
+[consume(new C), consume(other)]
+//│ deforest > >>> fusing >>>
+//│ deforest > <<< fusing <<<
+//│ = [1, 2]
+
+
+
+// A fully applied constructor can still fuse. The branch receives the
+// fields of both lists in argument order.
+:checkIR
+:deforest
+:expect [20, 22]
+class Pair(val a)(val b)
+private fun project(x) = if x is Pair then [x.Pair#a, x.Pair#b] else 0
+project(new Pair(20)(22))
+//│ deforest > >>> fusing >>>
+//│ deforest > new Pair⁰(20)(22) ->
+//│ deforest > 	match: x⁰
+//│ deforest > 	fields: x⁰.a⁰
+//│ deforest > 	fields: x⁰.b⁰
+//│ deforest > <<< fusing <<<
+//│ = [20, 22]
+
+
+#config(liftDefns: None, flowBasedOpt: Some(FlowBasedOpt(logEffects: true, mono: false)))
+//│ flow-analysis > >>> effect-analysis results >>>
+//│ flow-analysis > <<< effect-analysis results <<<
+
+// The callbacks run after construction. Each closure keeps the argument of
+// its own allocation even though both come from the same local definition.
+:checkIR
+:expect [20, 22, 1]
+let count = 0
+class Delayed(k) with
+  val run: () -> Int = () => k()
+private fun bump() =
+  set count += 1
+  22
+private fun use(k) = new Delayed(k).run()
+[use(() => 20), use(bump), count]
+//│ flow-analysis > >>> effect-analysis results >>>
+//│ flow-analysis > function bump⁰#0 @ bump² -> UnsafeEta
+//│ flow-analysis > function bump⁰#0 @ bump¹ -> UnsafeEta
+//│ flow-analysis > function lambda¹#0 @ lambda² -> Pure
+//│ flow-analysis > function lambda¹#0 @ lambda³ -> Pure
+//│ flow-analysis > function lambda⁰#0 @ Delayed⁰ -> UnsafeEta
+//│ flow-analysis > function lambda⁰#0 @ use².result⁰ -> UnsafeEta
+//│ flow-analysis > function lambda⁰#0 @ use³.result⁰ -> UnsafeEta
+//│ flow-analysis > function lambda⁰#0 @ use⁰.result⁰ -> Pure
+//│ flow-analysis > function use¹#0 @ use² -> UnsafeEta
+//│ flow-analysis > function use¹#0 @ use³ -> UnsafeEta
+//│ flow-analysis > function use¹#0 @ use⁰ -> UnsafeEta
+//│ flow-analysis > call +⁰@result³#0 @ bump² -> Pure
+//│ flow-analysis > call +⁰@result³#0 @ bump¹ -> Pure
+//│ flow-analysis > call k@result¹#0 @ Delayed⁰ -> UnsafeEta
+//│ flow-analysis > call k@result¹#0 @ use².result⁰ -> UnsafeEta
+//│ flow-analysis > call k@result¹#0 @ use³.result⁰ -> UnsafeEta
+//│ flow-analysis > call k@result¹#0 @ use⁰.result⁰ -> Pure
+//│ flow-analysis > call run@result²#0 @ use² -> UnsafeEta
+//│ flow-analysis > call run@result²#0 @ use³ -> UnsafeEta
+//│ flow-analysis > call run@result²#0 @ use⁰ -> Pure
+//│ flow-analysis > call use¹@result⁴#0 @ <root> -> UnsafeEta
+//│ flow-analysis > call use¹@result⁵#0 @ <root> -> UnsafeEta
+//│ flow-analysis > <<< effect-analysis results <<<
+//│ = [20, 22, 1]
+//│ count = 1
+
+
+#config(liftDefns: None, flowBasedOpt: Some(FlowBasedOpt(logEffects: false, mono: false)))
+
+// The parent path is the only use of owner. Dropping the argument leaves
+// the subclass trying to read Base from undefined at definition time.
+:checkIR
+:expect 42
+class Registry(val n) with
+  class Base(x) with
+    fun answer() = n + x
+private fun makeChild(owner: Registry) =
+  class Child extends owner.Base(2)
+  new Child().answer()
+makeChild(new Registry(40))
+//│ = 42
