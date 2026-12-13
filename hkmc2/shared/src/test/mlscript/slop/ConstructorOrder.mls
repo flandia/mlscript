@@ -1,0 +1,60 @@
+:.
+:js
+
+#config(inlining: None, liftDefns: None, flowBasedOpt: None)
+
+
+// Evaluating the argument changes the receiver for the next construction.
+:checkIR
+:expect [42, 3]
+class Handler(val n) with
+  class Inc(x) with
+    fun eval() = n + x
+let o = new Handler(40)
+private fun arg() =
+  set o = new Handler(1)
+  2
+[new o.Inc(arg()).eval(), new o.Inc(2).eval()]
+//│ = [42, 3]
+//│ o = Handler(1)
+
+
+// The wrapper call has the same order. Both the getter and the argument
+// must run once, with the getter first.
+:checkIR
+:expect [12, 42]
+let seen = 0
+class Make(val n) with
+  class Inc(x) with
+    fun eval() = n + x
+class Root with
+  fun get: Make =
+    set seen = seen * 10 + 1
+    new Make(40)
+private fun value() =
+  set seen = seen * 10 + 2
+  2
+private fun run(r: Root) = r.get.Inc(value()).eval()
+private val res = run(new Root)
+[seen, res]
+//│ = [12, 42]
+//│ res = 42
+//│ seen = 12
+
+
+#config(liftDefns: Some(LiftDefns), flowBasedOpt: Some(FlowBasedOpt(mono: false)))
+
+
+// A partial construction must retain the owner from its first application.
+:checkIR
+:expect [42, 3]
+class Cur(val n) with
+  class Inc(x)(y) with
+    fun get() = n + x + y
+private fun partial() =
+  let now = new Cur(40)
+  let later = new now.Inc(1)
+  set now = new Cur(1)
+  [later(1).get(), now.Inc(1)(1).get()]
+partial()
+//│ = [42, 3]

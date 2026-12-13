@@ -1,0 +1,21 @@
+:.
+
+// arg replaces o. The first construction sees the original owner and
+// returns 41. The second sees the replacement and returns 1.
+:noInline
+:lift
+:checkIR
+:flowBasedOpt off
+:expect 42
+class Handler(n: Int32) with
+  class Inc(x: Int32) with
+    fun eval(): Int32 = wasm.i32.add(n, x)
+private fun change(): Int32 =
+  let o = new Handler(wasm.i32.const(40))
+  fun arg(): Int32 =
+    set o = new Handler(wasm.i32.const(1))
+    wasm.i32.const(1)
+  wasm.i32.add(new o.Inc(arg()).eval(), new o.Inc(wasm.i32.const(0)).eval())
+change()
+//│ Wasm result:
+//│ = 42
