@@ -183,14 +183,19 @@ object MemberRefTo:
         case SuperSelect(qual, _, _) => S(qual)
         case _ => N
 
+private def parentClass(definition: ClsLikeDefn): Opt[ClassSymbol] =
+  definition.parentPath.flatMap(_.targetSymbol).flatMap(_.asCls)
+
 object CtorProducer:
-  /** Extracts result forms that produce a concrete `Ctor` flow strategy. */
-  def unapply(r: Result)(using Elaborator.State): Opt[(ctorCls: CtorCls, args: Ls[Arg], selectedFrom: Opt[Path])] =
+  /** Extract the constructor, its argument lists and any qualifier evaluated
+    * before the arguments. Keep list boundaries to detect partial applications.
+    */
+  def unapply(r: Result)(using Elaborator.State): Opt[(ctorCls: CtorCls, argss: Ls[Ls[Arg]], selectedFrom: Opt[Path])] =
     r match
-    case Instantiate(_, MemberRefTo(cls: ClassSymbol, qual), argss) => S(cls, argss.flatten, qual)
-    case Call(MemberRefTo(cls: ClassCtorSymbol, qual), argss) => S(cls.associatedCls, argss.flatten, qual)
+    case Instantiate(_, MemberRefTo(cls: ClassSymbol, qual), argss) => S(cls, argss, qual)
+    case Call(MemberRefTo(cls: ClassCtorSymbol, qual), argss) => S(cls.associatedCls, argss, qual)
     case MemberRefTo(ctor: ModuleOrObjectSymbol, qual) => S(ctor, Nil, qual)
-    case Tuple(_, args) => S(args.size, args, N)
+    case Tuple(_, args) => S(args.size, args :: Nil, N)
     case _ => N
 
 object FunRef:
@@ -461,6 +466,7 @@ class FlowPreAnalyzer(val pgrm: Program)(using
     val rootValDefns = LinkedHashMap.empty[TermSymbol, ValDefn]
     val funSymToFunDefn = MutMap.empty[TermSymbol, FunDefn]
     val matchScrutToMatchBlock = MutMap.empty[ResultId, Match]
+    val unstableScrutinees = MutSet.empty[LocalVarSymbol]
     val labelSymToLabelBlk = MutMap.empty[Symbol, Label]
     val matchScrutToCtxOfMatch = MutMap.empty[ResultId, Ls[InCtx]]
     val labelSymToCtxOfLabel = MutMap.empty[Symbol, Ls[InCtx]]
@@ -557,6 +563,17 @@ class FlowPreAnalyzer(val pgrm: Program)(using
         res.matchScrutToMatchBlock.addOne(m.scrut.uid -> m)
         res.matchScrutToCtxOfMatch.addOne(m.scrut.uid -> ctx)
     
+    // A mutable temporary can still denote the same value throughout
+    // a match. A store in the arm or a capture that can outlive the test
+    // invalidates that guarantee. Stop at the binding of the local.
+    def recordAccess(sym: LocalVarSymbol, write: Bool): Unit =
+      if sym.mut && !res.unstableScrutinees(sym) then
+        val captured = ctx.collectFirst:
+          case InCtx.Scped(scope) if scope.syms.contains(sym) => false
+          case _: InCtx.Fn | _: InCtx.Lam | _: InCtx.Cls | _: InCtx.Mod => true
+        if captured.contains(true) || write && isEnclosingMatchScrutSym(sym) then
+          res.unstableScrutinees += sym
+
     def isEnclosingMatchScrutSym(sym: Symbol): Boolean =
       ctx.exists:
         case InCtx.MtchBody(m, _) => m.scrut match
@@ -665,7 +682,9 @@ class FlowPreAnalyzer(val pgrm: Program)(using
       applyBlock(rest)
     case Assign(lhs, rhs, rest) =>
       lhs match
-        case l: (LocalVarSymbol | TermSymbol) => recordRefInCaptures(l)
+        case l: LocalVarSymbol =>
+          ctxTracker.recordAccess(l, write = true)
+          recordRefInCaptures(l)
         case _ => ()
       applyResult(rhs)
       applyBlock(rest)
@@ -714,6 +733,7 @@ class FlowPreAnalyzer(val pgrm: Program)(using
   private def applyValueSimpleRef(v: Value.SimpleRef, recordAffinity: Bool) =
     v.sym match
     case s: LocalVarSymbol =>
+      ctxTracker.recordAccess(s, write = false)
       recordRefInCaptures(s)
       if recordAffinity then recordAffinityUse(s)
     case _ => ()
@@ -850,6 +870,8 @@ class FlowConstraintsCollector(
     *   function being analyzed. 
     * @param forFun The symbol of the owning root function; (nested functions
     *   retain this).
+    * @param constructor The active initializer, if any. It binds its own
+    *   parameters and locals while sharing the enclosing scope's constraints.
     * @param constraints The constraints collected in this scope.
     * @param strategies The (solved) strategies from instantiation.
     *   [[constraints]] (endpoints) with [[strategies]] together contribute to
@@ -1175,7 +1197,7 @@ class FlowConstraintsCollector(
             private val visited = MutSet.empty[ClassSymbol]
             private def visit(cls: ClassSymbol): Unit =
               if visited.add(cls) then cls.irClsLikeDefn.foreach: definition =>
-                definition.parentPath.flatMap(_.targetSymbol).flatMap(_.asCls).foreach(visit)
+                parentClass(definition).foreach(visit)
                 applyBlock(definition.preCtor)
                 applyBlock(definition.ctor)
             override def applyResult(r: Result): Unit =
@@ -1387,23 +1409,24 @@ class FlowConstraintsCollector(
     def contains(cls: ClassSymbol): Bool = (definition.isym is cls) || outer.exists(_.contains(cls))
 
     locals(definition.isym) = receiver.self
-    private val params = (definition.paramsOpt.toList ::: definition.auxParams).flatMap(_.allParams).map(p => bind(p.sym))
+    private val params = (definition.paramsOpt.iterator ++ definition.auxParams)
+      .flatMap(_.allParams).map(p => bind(p.sym)).toList
     // External calls supply no arguments here. Local calls have matching arity
     // by construction (see initialize).
-    private val actuals = params.lazyZip(arguments).map(_ -> _).toMap
+    private val actuals = Map.from(params.lazyZip(arguments))
     params.foreach(p => cc.constrain(actuals.getOrElse(p, UnknownProd), p))
     private def addField(sym: TermSymbol): Unit =
       receiver.fields(sym) = bind(sym)
     definition.privateFields.foreach(addField)
     definition.publicFields.foreach((_, sym) => addField(sym))
 
-    // Lifting can initialize a private capture with an AssignField. Further
-    // assignments to that slot must join the value of the original store.
+    // Lifting initializes an immutable private capture with an AssignField.
+    // A mutable field can also be assigned later by a closure on this receiver.
     def privateSlot(self: ThisSymbol, symbol: Opt[MemberSymbol]): Opt[ValVar] =
       if definition.isym isnt self then N
       else for
         field <- symbol.flatMap(_.asTrm)
-        if definition.privateFields.contains(field)
+        if (field.k is syntax.ImmutVal) && definition.privateFields.contains(field)
       yield
         val slot = locals(field)
         receiver.fields(field) = slot
@@ -1431,7 +1454,12 @@ class FlowConstraintsCollector(
     for
       definition <- cls.irClsLikeDefn
       if definition.bufferable.isEmpty && !cc.constructor.exists(_.contains(cls))
-      lists = definition.paramsOpt.toList ::: definition.auxParams
+      // A parent store dispatches to an overriding setter before the child's
+      // private backing field exists. Computed keys can also hide a property.
+      // Keep the super call opaque whenever a property can have two meanings.
+      if definition.methodKeys.isEmpty && !definition.publicFields.exists: (_, field) =>
+        receiver.fields.keysIterator.exists(other => !other.isPrivate && other.nme == field.nme)
+      lists = definition.paramsOpt.fold(definition.auxParams)(_ :: definition.auxParams)
       // A partial application has not run the initializer. Lifting and flattening
       // can change the calling convention, so compare against the current IR.
       if (lists.isEmpty && values.isEmpty) || lists.corresponds(argss):
@@ -1516,10 +1544,9 @@ class FlowConstraintsCollector(
     case Assign(NoSymbol, call @ Call(Value.SimpleRef(parent), argss), rest)
         if (parent is Elaborator.State.superSymbol) && cc.constructor.isDefined =>
       val current = cc.constructor.get
-      val args = argss.flatten
-      val values = args.map(arg => processResult(arg.value))
-      val base = current.definition.parentPath.flatMap(_.targetSymbol).flatMap(_.asCls)
-      if args.exists(_.spread.isDefined) ||
+      val values = argss.iterator.flatten.map(arg => processResult(arg.value)).toList
+      val base = parentClass(current.definition)
+      if argss.exists(_.exists(_.spread.isDefined)) ||
           !base.exists(cls => initialize(cls, call.uid, argss, values, current.receiver).isDefined)
       then
         values.foreach(cc.constrain(_, UnknownCons))
@@ -1612,20 +1639,16 @@ class FlowConstraintsCollector(
           fromStrat,
           new FieldSel(sel.uid, instId)(field, owner, selRes))
         selRes
-      case c@CtorProducer(ctor, args, selectedFrom) =>
+      case c@CtorProducer(ctor, argss, selectedFrom) =>
         selectedFrom.foreach(constrainOpaqueResult)
-        val values = args.map(arg => processResult(arg.value))
+        val values = argss.iterator.flatten.map(arg => processResult(arg.value)).toList
         def opaque(): ValProd =
           constrainEffect(UnsafeEta)
           values.foreach(cc.constrain(_, UnknownCons))
           UnknownProd
-        if args.exists(_.spread.isDefined) then opaque()
+        if argss.exists(_.exists(_.spread.isDefined)) then opaque()
         else ctor match
           case cls: ClassSymbol =>
-            val argss = c match
-              case i: Instantiate => i.argss
-              case c: Call => c.argss
-              case _ => die
             val receiver = new Receiver
             initialize(cls, c.uid, argss, values, receiver) match
               case N => opaque()
@@ -1639,7 +1662,7 @@ class FlowConstraintsCollector(
           case _: ModuleOrObjectSymbol =>
             registerCtor(new Ctor(c.uid, instId)(ctor, Nil, Nil, NoEffVar, mayAbort = false))
           case size: Int =>
-            val fields = values.zipWithIndex.map((value, i) => i -> value)
+            val fields = values.iterator.zipWithIndex.map((value, i) => i -> value).toList
             registerCtor(new Ctor(c.uid, instId)(size, fields, fields.map(_._1), NoEffVar, mayAbort = false))
       case c@Call(fun, argss) =>
         cc.constructor.foreach(_.receiver.mayAbort = true)
@@ -1798,6 +1821,16 @@ class FlowConstraintSolver(
       go(cls, Set(cls))
     case _ => false
   
+  // A selection in a matching arm can only see values that passed that
+  // pattern if its receiver still denotes the matched value. An explicit
+  // field owner alone performs no JavaScript type check.
+  private def checkedByPattern(sel: FieldSel): Bool = sel.exprId.getResult match
+    case TrackableSelect(from @ Value.SimpleRef(sym: LocalVarSymbol), _, owner)
+        if !preAnalyzer.res.unstableScrutinees(sym) =>
+      preAnalyzer.res.getEnclosingMatchesForSel(sel.exprId).exists: (scrut, pattern) =>
+        pattern.contains(owner) && from === scrut.getResult
+    case _ => false
+
   object AllUpperBounds extends
     SccAnalysis.NoopHandling[ValVar]
     with SccAnalysis.CachingComputedNodeValue[ValVar, collection.Set[ValCons]]:
@@ -1861,6 +1894,12 @@ class FlowConstraintSolver(
   def solve(): Unit =
     scope.strategies.foreach(register)
     
+    // An unsupported operation may inspect its operand and supply an
+    // arbitrary result. Both endpoints must also stay out of fusion.
+    def opaque(value: ValProd, operation: ValCons): Unit =
+      handle(value, UnknownCons)
+      handle(UnknownProd, operation)
+
     def handle[Var <: Strat](prod: ProdStrat[Var], cons: ConsStrat[Var]): Unit =
       register(prod)
       register(cons)
@@ -1878,13 +1917,14 @@ class FlowConstraintSolver(
             handle(UnknownProd, d.consVar)
         case N =>
           // An opaque parent can supply a field we have no initializer for.
-          handle(c, UnknownCons)
-          handle(UnknownProd, d)
+          opaque(c, d)
+      case (_: Ctor, d: FieldSel) if checkedByPattern(d) => ()
+      case (c: Ctor, d: FieldSel) => opaque(c, d)
+      case (p: FunProd, d: FieldSel) => opaque(p, d)
       case (c: Ctor, call: FunCons) =>
         // An extra argument list can call the instance itself. Even an invalid
         // call observes the receiver and can throw.
-        handle(c, UnknownCons)
-        handle(UnknownProd, call)
+        opaque(c, call)
       case (c: Ctor, UnknownCons) =>
         addCtorDst(c, UnknownCons)
         for (_, value) <- c.fields do handle(value, UnknownCons)
@@ -1934,7 +1974,9 @@ class FlowConstraintSolver(
         handle(p.capturedVarUpperbound, i.s.asPossibleAccumulator)
       case (p: FunProd, c: PossibleAccumulator) =>
         handle(p.capturedVarUpperbound, c)
-      case (UnknownProd, d: Dtor) =>
+      // A match may receive an ordinary function as well as a constructor.
+      // Replacing that match with a call would invoke the ordinary function.
+      case ((_: FunProd) | UnknownProd, d: Dtor) =>
         addDtorSrc(d, UnknownProd)
       case (UnknownProd, sel: FieldSel) =>
         addDtorSrc(sel, UnknownProd)

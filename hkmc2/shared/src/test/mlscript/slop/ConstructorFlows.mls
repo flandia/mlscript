@@ -91,3 +91,65 @@ private fun read(x) = if x is Box(n) then n else 0
 //│ deforest > >>> fusing >>>
 //│ deforest > <<< fusing <<<
 //│ = [20, 22]
+
+
+#config(flowBasedOpt: Some(FlowBasedOpt(mono: true)))
+
+// An explicit owner does not check the receiver's class at runtime.
+// Reading the shared property keeps the allocation of B alive.
+:checkIR
+:expect 42
+class A(val x)
+class B(val x)
+private fun select(o) = o.A#x
+select(new B(42))
+//│ = 42
+
+
+// The parent's assignment calls the subclass setter before its backing
+// field exists. Even an unused allocation must still raise that error.
+:checkIR
+:re
+class Base with
+  open mut val value = 1
+class Sub extends Base with
+  override mut val value = 2
+private fun run() =
+  let unused = new Sub
+  42
+run()
+//│ ═══[RUNTIME ERROR] TypeError: Cannot write private member #value to an object whose class did not declare it
+
+
+#config(flowBasedOpt: None)
+
+// The default arm handles an ordinary function. Fusing the C branch
+// would call that function as though it were the replacement for C.
+:checkIR
+:deforest mono
+:expect [1, 2]
+class C
+private fun other() = 99
+private fun consume(x) = if x is C then 1 else 2
+[consume(new C), consume(other)]
+//│ deforest > >>> fusing >>>
+//│ deforest > <<< fusing <<<
+//│ = [1, 2]
+
+
+
+// A fully applied constructor can still fuse. The branch receives the
+// fields of both lists in argument order.
+:checkIR
+:deforest
+:expect [20, 22]
+class Pair(val a)(val b)
+private fun project(x) = if x is Pair then [x.Pair#a, x.Pair#b] else 0
+project(new Pair(20)(22))
+//│ deforest > >>> fusing >>>
+//│ deforest > new Pair⁰(20)(22) ->
+//│ deforest > 	match: x⁰
+//│ deforest > 	fields: x⁰.a⁰
+//│ deforest > 	fields: x⁰.b⁰
+//│ deforest > <<< fusing <<<
+//│ = [20, 22]

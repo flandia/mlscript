@@ -347,13 +347,25 @@ class DeforestRewriter(val solver: DeforestFusionSolver, additionalTopLevelSymbo
           applyPath(from)(k)
         else
           super.applyResult(r)(k)
-      case ctor@CtorProducer(cls, args, _) =>
+      case ctor@CtorProducer(_, argss, _) =>
         def mkCtorFieldSyms(ctorDtorId: CtorDtorId): Ls[TempSymbol] =
           val ctorInfo = solver.fusingCtorInfo(ctorDtorId)
           val clsNme = ctorInfo.ctor.ctorClsName
           ctorInfo.argumentFields.map: f =>
             new TempSymbol(N, initErasedType = f.erasedFieldType, s"${clsNme}_${f.fieldName}")
         end mkCtorFieldSyms
+
+        def bindFields(fields: Ls[TempSymbol], body: Block): Block =
+          val args = argss match
+            case args :: Nil => args
+            case _ => argss.flatten
+          assert(args.size == fields.size)
+          args.lazyZip(fields).foldRight(body):
+            case (Arg(N, arg) -> field, rest) =>
+              applyPath(arg): value =>
+                Scoped(Set.single(field), Assign(field, value, rest))
+            case _ => die // Spread arguments have no known constructor.
+        end bindFields
         
         solver.finalCtorDests.get(ctor.uid.concreteId) match
         case None => super.applyResult(ctor)(k)
@@ -361,26 +373,18 @@ class DeforestRewriter(val solver: DeforestFusionSolver, additionalTopLevelSymbo
           val ctorInfo = solver.fusingCtorInfo(ctor.uid.concreteId)
           val idx = ctorInfo.argumentFields.indexOf(field)
           val fieldSyms = mkCtorFieldSyms(ctor.uid.concreteId)
-          args.zip(fieldSyms).foldRight(k(fieldSyms(idx).asSimpleRef)):
-            case (Arg(N, a) -> s, rest) =>
-              applyPath(a): fusedField =>
-                Scoped(Set.single(s), Assign(s, fusedField, rest))
-            case _ => TODO("spread args are not supported")
+          bindFields(fieldSyms, k(fieldSyms(idx).asSimpleRef))
         case Some(_: FinalDestMatch) =>
           val fieldSyms = mkCtorFieldSyms(ctor.uid.concreteId)
           val (branchFunBms, branchFunTSym) = branchFunSyms(ctorWhichBranch(ctor.uid.concreteId))
-          args.zip(fieldSyms).foldRight(mkCall(branchFunBms.asMemberRef(branchFunTSym), fieldSyms)(k)):
-            case (Arg(N, a) -> fieldSym, rest) =>
-              applyPath(a): fusedField =>
-                Scoped(Set.single(fieldSym), Assign(fieldSym, fusedField, rest))
-            case _ => TODO("spread args are not supported")
+          bindFields(fieldSyms, mkCall(branchFunBms.asMemberRef(branchFunTSym), fieldSyms)(k))
       case _ => super.applyResult(r)(k)
     
     override def applyPath(p: Path)(k: Path => Block): Block =
       p match
       case PolyFnRef(specializedRef) => k(specializedRef)
-      case ctor@CtorProducer(_, args, _) if solver.finalCtorDests.isDefinedAt(ctor.uid.concreteId) =>
-        assert(args.isEmpty)
+      case ctor@CtorProducer(_, argss, _) if solver.finalCtorDests.isDefinedAt(ctor.uid.concreteId) =>
+        assert(argss.isEmpty)
         val (branchFunBms, branchFunTSym) = branchFunSyms(ctorWhichBranch(ctor.uid.concreteId))
         mkCall(branchFunBms.asMemberRef(branchFunTSym), Nil): callBranchFun =>
           val lambdaSym = new TempSymbol(N, initErasedType = callBranchFun.erasedType, "deforest$lam")
