@@ -799,6 +799,7 @@ class FlowPreAnalyzer(val pgrm: Program)(using
     case cls@ClsLikeDefn(own, isym, sym, ctorSym, k, paramsOpt, auxParams, parentPath, methods,
         privateFields, publicFields, preCtor, ctor, mod, bufferable, termCompanion, _)
     =>
+      parentPath.foreach(applyPath)
       cls.methodKeys.valuesIterator.foreach(applyPath)
       mod.foreach(_.methodKeys.valuesIterator.foreach(applyPath))
       ctxTracker.inCls(cls):
@@ -1481,6 +1482,9 @@ class FlowConstraintsCollector(
   end initialize
 
   private def processClsLikeDefn(cls: ClsLikeDefn)(using cc: ConstraintScope, ctx: Ctx): Unit =
+    // Defining a subclass evaluates its parent path. The class symbol used
+    // by the super call cannot keep the receiver of o.Base alive on its own.
+    cls.parentPath.foreach(constrainOpaqueResult)
     cls.methodKeys.valuesIterator.foreach(constrainOpaqueResult)
     cls.privateFields.foreach: sym => 
       cc.constrainOpaque(generatedVars(sym))

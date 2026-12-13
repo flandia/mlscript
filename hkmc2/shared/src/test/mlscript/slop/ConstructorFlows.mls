@@ -197,3 +197,19 @@ private fun use(k) = new Delayed(k).run()
 //│ flow-analysis > <<< effect-analysis results <<<
 //│ = [20, 22, 1]
 //│ count = 1
+
+
+#config(liftDefns: None, flowBasedOpt: Some(FlowBasedOpt(logEffects: false, mono: false)))
+
+// The parent path is the only use of owner. Dropping the argument leaves
+// the subclass trying to read Base from undefined at definition time.
+:checkIR
+:expect 42
+class Registry(val n) with
+  class Base(x) with
+    fun answer() = n + x
+private fun makeChild(owner: Registry) =
+  class Child extends owner.Base(2)
+  new Child().answer()
+makeChild(new Registry(40))
+//│ = 42
