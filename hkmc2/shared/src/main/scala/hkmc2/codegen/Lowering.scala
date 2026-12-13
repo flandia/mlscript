@@ -109,15 +109,27 @@ class Lowering()(using Config, TL, Raise, State, Ctx, SymbolPrinter)(using Erasu
     ref.resolvedTargets = target :: Nil
     ref
   
+  /** Read the receiver once and retain the declaration for nominal IR analyses. */
+  private def saveClassReceiver(sel: Select, name: Str)(k: Path => Block)(using LoweringCtx): Block =
+    val saved = loweringCtx.registerTempSymbol(N, sel.qual.erasedType, name)
+    val target = sel.copy(qual = saved.asSimpleRef)(sel.symbol, sel.toLoc)(sel.sanitize)
+    Assign(saved, sel.qual, k(target))
+
+  // Lowering arg() can put a write to o before the read in new o.C(arg()).
+  // A partial construction must also retain o until the missing lists arrive.
+  private def withConstructorReceiver(target: Path)(k: Path => Block)(using LoweringCtx): Block = target match
+    case Select(Value.SimpleRef(_: TempSymbol), _) => k(target)
+    case sel: Select => sel.symbol match
+      case S(_: ClassSymbol | _: ClassCtorSymbol) if !sel.qual.isStable => saveClassReceiver(sel, "ctorBase")(k)
+      case _ => k(target)
+    case _ => k(target)
+
   /** Lower the parent reference before the class body.
     * Definition references are stable; classOf already saves computed class values in temporaries.
     * Other paths (notably a class selected through a mutable receiver) must be read here, once,
     * so changing that receiver after the class definition cannot redirect its super calls.
     */
   private def withClassParent(parent: Path)(k: Path => Block)(using LoweringCtx): Block =
-    def save(path: Path)(k: Path => Block): Block =
-      val saved = loweringCtx.registerTempSymbol(N, erasedType = N, "superBase")
-      Assign(saved, path, k(saved.asSimpleRef))
     parent match
     case Value.MemberRef(_, _: ClassSymbol) | Value.SimpleRef(_: TempSymbol) => k(parent)
     case sel: Select if sel.symbol.exists(_.isInstanceOf[ClassSymbol]) =>
@@ -126,8 +138,10 @@ class Lowering()(using Config, TL, Raise, State, Ctx, SymbolPrinter)(using Erasu
       sel.qual match
       case _: Value.This | Value.MemberRef(_, _: ClassSymbol | _: ModuleOrObjectSymbol)
         | Value.SimpleRef(_: TempSymbol) => k(sel)
-      case qual => save(qual)(p => k(sel.copy(qual = p)(sel.symbol, sel.toLoc)(sel.sanitize)))
-    case _ => save(parent)(k)
+      case _ => saveClassReceiver(sel, "superBase")(k)
+    case _ =>
+      val saved = loweringCtx.registerTempSymbol(N, erasedType = N, "superBase")
+      Assign(saved, parent, k(saved.asSimpleRef))
   
   private def definitionConfigOverride(annotations: Ls[Annot]): Opt[Config] =
     val modifiers = annotations.collect:
@@ -1284,7 +1298,7 @@ class Lowering()(using Config, TL, Raise, State, Ctx, SymbolPrinter)(using Erasu
           (sym is State.matchFailureClsSymbol)
       
       def conclude(fr: Path) =
-        lowerMultiCall(fr, isMlsFun, annots, allArgs, t.toLoc)(k)
+        withConstructorReceiver(fr)(target => lowerMultiCall(target, isMlsFun, annots, allArgs, t.toLoc)(k))
       
       // * We have to instantiate `f` again because, if `f` is a Sel, the `term`
       // * function is not called again with f. See below `Sel` and `SelProj` cases.
@@ -1567,7 +1581,8 @@ class Lowering()(using Config, TL, Raise, State, Ctx, SymbolPrinter)(using Erasu
         case _ => spuriousWarning
       classOf(cls, nwtrm): (sr, params) =>
         rft match
-        case N => lowerMultiInstantiate(mut, sr, params, as, annots, trm.toLoc)(k)
+        case N => withConstructorReceiver(sr): target =>
+          lowerMultiInstantiate(mut, target, params, as, annots, trm.toLoc)(k)
         case S((isym, rft)) =>
           val sym = isym.bms.get
           loweringCtx.collectScopedSym(sym)
