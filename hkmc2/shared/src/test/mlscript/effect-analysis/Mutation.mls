@@ -35,18 +35,18 @@ fun mutate_alias(value) =
 //│ flow-analysis > <<< effect-analysis results <<<
 
 
-// * Mutating a local (escaped, captured) variable is an effect.
+// * Only the writer captures this local, so no reader can observe the write.
 fun mutate_captured() =
   let local = 0
   () =>
     set local = 42
 //│ flow-analysis > >>> effect-analysis results >>>
 //│ flow-analysis > function lambda$⁰#0 @ <root> -> Pure
-//│ flow-analysis > function lambda$⁰#1 @ <root> -> UnsafeEta
-//│ flow-analysis > function lambda⁰#0 @ <root> -> UnsafeEta
-//│ flow-analysis > function mutate_captured⁰#0 @ <root> -> UnsafeEta
+//│ flow-analysis > function lambda$⁰#1 @ <root> -> Pure
+//│ flow-analysis > function lambda⁰#0 @ <root> -> Pure
+//│ flow-analysis > function mutate_captured⁰#0 @ <root> -> Pure
 //│ flow-analysis > call lambda$⁰@result¹#0 @ <root> -> Pure
-//│ flow-analysis > call lambda⁰@result⁰#0 @ <root> -> UnsafeEta
+//│ flow-analysis > call lambda⁰@result⁰#0 @ <root> -> Pure
 //│ flow-analysis > <<< effect-analysis results <<<
 
 
@@ -239,17 +239,42 @@ fun shared_captures() =
   [observe, mutate]
 //│ flow-analysis > >>> effect-analysis results >>>
 //│ flow-analysis > function mutate$⁰#0 @ <root> -> Pure
-//│ flow-analysis > function mutate$⁰#1 @ <root> -> UnsafeEta
-//│ flow-analysis > function mutate⁰#0 @ <root> -> UnsafeEta
+//│ flow-analysis > function mutate$⁰#1 @ <root> -> FieldMut(local$0_for_shared_captures⁰), UnsafeEta
+//│ flow-analysis > function mutate⁰#0 @ <root> -> FieldMut(local$0_for_shared_captures⁰), UnsafeEta
 //│ flow-analysis > function observe$⁰#0 @ <root> -> Pure
-//│ flow-analysis > function observe$⁰#1 @ <root> -> UnsafeEta
-//│ flow-analysis > function observe⁰#0 @ <root> -> UnsafeEta
-//│ flow-analysis > function shared_captures⁰#0 @ <root> -> UnsafeEta
+//│ flow-analysis > function observe$⁰#1 @ <root> -> FieldSel(local$0_for_shared_captures⁰), UnsafeEta
+//│ flow-analysis > function observe⁰#0 @ <root> -> FieldSel(local$0_for_shared_captures⁰), UnsafeEta
+//│ flow-analysis > function shared_captures⁰#0 @ <root> -> Pure
 //│ flow-analysis > call mutate$⁰@result³#0 @ <root> -> Pure
-//│ flow-analysis > call mutate⁰@result¹#0 @ <root> -> UnsafeEta
+//│ flow-analysis > call mutate⁰@result¹#0 @ <root> -> FieldMut(local$0_for_shared_captures⁰), UnsafeEta
 //│ flow-analysis > call observe$⁰@result²#0 @ <root> -> Pure
-//│ flow-analysis > call observe⁰@result⁰#0 @ <root> -> UnsafeEta
+//│ flow-analysis > call observe⁰@result⁰#0 @ <root> -> FieldSel(local$0_for_shared_captures⁰), UnsafeEta
 //│ flow-analysis > <<< effect-analysis results <<<
+
+
+// * The two closures share a slot. A second pair has its own slot.
+:checkIR
+:expect [0, 42, 0]
+let pair = shared_captures()
+let other = shared_captures()
+let start = pair.0()
+pair.1()
+mutate_captured()()
+[start, pair.0(), other.0()]
+//│ flow-analysis > >>> effect-analysis results >>>
+//│ flow-analysis > call <dynamic>@result²#0 @ <root> -> UnsafeEta
+//│ flow-analysis > call <dynamic>@result³#0 @ <root> -> UnsafeEta
+//│ flow-analysis > call <dynamic>@result⁶#0 @ <root> -> UnsafeEta
+//│ flow-analysis > call <dynamic>@result⁷#0 @ <root> -> UnsafeEta
+//│ flow-analysis > call baseCall⁰@result⁵#0 @ <root> -> UnsafeEta
+//│ flow-analysis > call mutate_captured⁰@result⁴#0 @ <root> -> UnsafeEta
+//│ flow-analysis > call shared_captures⁰@result¹#0 @ <root> -> UnsafeEta
+//│ flow-analysis > call shared_captures⁰@result⁰#0 @ <root> -> UnsafeEta
+//│ flow-analysis > <<< effect-analysis results <<<
+//│ = [0, 42, 0]
+//│ other = [fun, fun]
+//│ pair = [fun, fun]
+//│ start = 0
 
 
 // * Conditional branches retain shared writes.
