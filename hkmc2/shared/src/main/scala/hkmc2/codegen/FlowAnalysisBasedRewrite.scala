@@ -155,6 +155,12 @@ class FlowAnalysisBasedRewrite(
       case Assign(lhs: VarSymbol, rhs, rst) if activeEliminatedParams(lhs) =>
         applyResult(rhs): rhs2 =>
           Assign.discard(rhs2, applySubBlock(rst))
+      case store @ AssignField(lhs, _, rhs, rst)
+          if deadConstructorElimSolver.deadWrites.nonEmpty &&
+            deadConstructorElimSolver.deadWrites(store.targetId.concreteId) =>
+        applyPath(lhs): lhs2 =>
+          applyResult(rhs): rhs2 =>
+            Assign.discard(lhs2, Assign.discard(rhs2, applySubBlock(rst)))
       case Return(res) if activeEtaArgss.nonEmpty =>
         applyResult(res): res2 =>
           if activeEtaArgss.isEmpty then Return(res2)

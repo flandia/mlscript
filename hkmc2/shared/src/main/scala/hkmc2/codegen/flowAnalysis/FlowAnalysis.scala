@@ -20,6 +20,7 @@ object FlowAnalysis:
 
   class State(using val eState: Elaborator.State):
     val resultToResultId = new java.util.IdentityHashMap[Result, ResultId].asScala
+    private val fieldTargets = new java.util.IdentityHashMap[AssignField, ResultId].asScala
     
     /** This buffer is currently only used internally for logging (`logNonAffineSyms` and `logAccumulatorSyms`) */
     val stratVars = mutable.Buffer.empty[ValVar]
@@ -65,6 +66,13 @@ object FlowAnalysis:
           case lamId: ResultId => lamId.showRefSite
         s"$funStr @ ${id.instId.showInstId}"
     
+    extension (store: AssignField)
+      /** Identify this occurrence of the receiver. Two assignments can share
+        * the very same path while writing different fields.
+        */
+      def targetId: ResultId = fieldTargets.getOrElseUpdate(store,
+        ResultId(store.lhs, s"${resultIdName(store.lhs)}.${store.nme.name}"))
+
     extension (r: Result)
       def uid = resultToResultId.get(r) match
         case None =>
@@ -399,7 +407,15 @@ class FieldMut(exprId: ResultId, instantiationId: Opt[InstantiationId])(
   owner: CtorCls,
   val value: ValProd,
   effect: OptEffVar,
-) extends FieldAccess(exprId, instantiationId, field, owner, effect)
+) extends FieldAccess(exprId, instantiationId, field, owner, effect):
+  /** Dropping the store preserves evaluation of both operands. Every possible
+    * target must admit the write and have no readers, including opaque ones.
+    * Consult the slot even when the enclosing context discards effects.
+    */
+  def canElide: Bool = srcs.nonEmpty && srcs.forall:
+    case c: Ctor => c.lookupField(field).flatMap(_.slot).exists: slot =>
+      EffectAnalysis.summarize(slot.writeEffect) == EffectSummary.Pure
+    case _: MarkerProdStrat => false
 
 class Dtor(
   val exprId: ResultId,
@@ -1682,7 +1698,7 @@ class FlowConstraintsCollector(
           case S((field, owner)) =>
             val from = processResult(lhs)
             val value = processResult(rhs)
-            cc.constrain(from, new FieldMut(lhs.uid, instId)(field, owner, value, ctx.currentEffect))
+            cc.constrain(from, new FieldMut(store.targetId, instId)(field, owner, value, ctx.currentEffect))
           case N =>
             constrainEffect(UnsafeEta)
             constrainOpaqueResult(lhs)
