@@ -153,3 +153,47 @@ project(new Pair(20)(22))
 //│ deforest > 	fields: x⁰.b⁰
 //│ deforest > <<< fusing <<<
 //│ = [20, 22]
+
+
+#config(liftDefns: None, flowBasedOpt: Some(FlowBasedOpt(logEffects: true, mono: false)))
+//│ flow-analysis > >>> effect-analysis results >>>
+//│ flow-analysis > <<< effect-analysis results <<<
+
+// The callbacks run after construction. Each closure keeps the argument of
+// its own allocation even though both come from the same local definition.
+:checkIR
+:expect [20, 22, 1]
+let count = 0
+class Delayed(k) with
+  val run: () -> Int = () => k()
+private fun bump() =
+  set count += 1
+  22
+private fun use(k) = new Delayed(k).run()
+[use(() => 20), use(bump), count]
+//│ flow-analysis > >>> effect-analysis results >>>
+//│ flow-analysis > function bump⁰#0 @ bump² -> UnsafeEta
+//│ flow-analysis > function bump⁰#0 @ bump¹ -> UnsafeEta
+//│ flow-analysis > function lambda¹#0 @ lambda² -> Pure
+//│ flow-analysis > function lambda¹#0 @ lambda³ -> Pure
+//│ flow-analysis > function lambda⁰#0 @ Delayed⁰ -> UnsafeEta
+//│ flow-analysis > function lambda⁰#0 @ use².result⁰ -> UnsafeEta
+//│ flow-analysis > function lambda⁰#0 @ use³.result⁰ -> UnsafeEta
+//│ flow-analysis > function lambda⁰#0 @ use⁰.result⁰ -> Pure
+//│ flow-analysis > function use¹#0 @ use² -> UnsafeEta
+//│ flow-analysis > function use¹#0 @ use³ -> UnsafeEta
+//│ flow-analysis > function use¹#0 @ use⁰ -> UnsafeEta
+//│ flow-analysis > call +⁰@result³#0 @ bump² -> Pure
+//│ flow-analysis > call +⁰@result³#0 @ bump¹ -> Pure
+//│ flow-analysis > call k@result¹#0 @ Delayed⁰ -> UnsafeEta
+//│ flow-analysis > call k@result¹#0 @ use².result⁰ -> UnsafeEta
+//│ flow-analysis > call k@result¹#0 @ use³.result⁰ -> UnsafeEta
+//│ flow-analysis > call k@result¹#0 @ use⁰.result⁰ -> Pure
+//│ flow-analysis > call run@result²#0 @ use² -> UnsafeEta
+//│ flow-analysis > call run@result²#0 @ use³ -> UnsafeEta
+//│ flow-analysis > call run@result²#0 @ use⁰ -> Pure
+//│ flow-analysis > call use¹@result⁴#0 @ <root> -> UnsafeEta
+//│ flow-analysis > call use¹@result⁵#0 @ <root> -> UnsafeEta
+//│ flow-analysis > <<< effect-analysis results <<<
+//│ = [20, 22, 1]
+//│ count = 1

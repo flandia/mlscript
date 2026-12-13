@@ -974,9 +974,11 @@ class FlowConstraintsCollector(
     if cc.forScc.isEmpty then allRealCtors += c
     c
   
+  private def lookupVariable(sym: Symbol)(using cc: ConstraintScope): Opt[ValVar] =
+    cc.constructor.flatMap(_.lookup(sym)).orElse(preAnalyzer.res.generatedVars.get(sym).map(cc.variable))
+
   private def generatedVars(sym: Symbol)(using cc: ConstraintScope): ValVar = // TODO: tighten `Symbol` type!
-    cc.constructor.flatMap(_.lookup(sym)).getOrElse:
-      cc.variable(preAnalyzer.res.generatedVars.getOrElse(sym, preAnalyzer.res.primitiveStratVar))
+    lookupVariable(sym).getOrElse(cc.variable(preAnalyzer.res.primitiveStratVar))
   
   private val unknownEffect = EffVar.fresh("unknown_effect", N, N)
   private def generatedEffects(sym: Symbol)(using cc: ConstraintScope): OptEffVar = // TODO: tighten `Symbol` type! // TODO: use at access sites of getters!
@@ -1333,9 +1335,9 @@ class FlowConstraintsCollector(
         val capUB = ValVar.fresh(s"cap_ub_$plFunId", N, cc.forFun)
         for
           v <- preAnalyzer.res.capturedVars.getOrElse(plFunId, Nil)
-          if preAnalyzer.res.generatedVars.contains(v)
+          captured <- lookupVariable(v)
         do
-          cc.constrain(generatedVars(v), capUB)
+          cc.constrain(captured, capUB)
         new FunProd(plFunId, cc.instId)(
           ps.params.map(p => generatedVars(p.sym)),
           ps.paramCountLB,
@@ -1405,7 +1407,12 @@ class FlowConstraintsCollector(
     def bind(sym: Symbol): ValVar =
       locals.getOrElseUpdate(sym, ValVar.fresh(sym.nme, S(sym), cc.forFun))
 
-    def lookup(sym: Symbol): Opt[ValVar] = locals.get(sym).orElse(outer.flatMap(_.lookup(sym)))
+    def lookup(sym: Symbol): Opt[ValVar] = locals.get(sym).orElse:
+      // Scoped lists the block member of a local function, including forward
+      // references. Give each definition in that binding its own variable
+      // so closures from different allocations do not share arguments.
+      if sym.asBlkMember.exists(locals.contains) then S(bind(sym))
+      else outer.flatMap(_.lookup(sym))
     def contains(cls: ClassSymbol): Bool = (definition.isym is cls) || outer.exists(_.contains(cls))
 
     locals(definition.isym) = receiver.self
