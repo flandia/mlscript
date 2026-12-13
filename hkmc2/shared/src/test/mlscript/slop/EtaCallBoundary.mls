@@ -1,0 +1,102 @@
+:.
+:js
+
+#config(inlining: None, liftDefns: Some(LiftDefns), flowBasedOpt: Some(FlowBasedOpt(mono: true)))
+
+open annotations.{ pure }
+class Cell(mut val x: Int)
+
+// init mutates its argument. make supplies a fresh Cell and can expand.
+:checkIR
+:soir
+:expect 42
+fun prepare() = make()
+private fun init(c: Cell) =
+  set c.x = 42
+  @affine(0) () => c.x
+@pure fun make() = init(new mut Cell(0))
+prepare()()
+//│ ——————————————| Optimized IR |——————————————————————————————————————————————————————————————————————
+//│ let lambda, lambda$;
+//│ @inline @private @affine(1)
+//│ define lambda$ as fun lambda$⁰(c)() {
+//│   return lambda⁰(c)
+//│ };
+//│ @private @affine(0)
+//│ define lambda as fun lambda⁰(c) {
+//│   return c.x⁰
+//│ };
+//│ define prepare⁰ as fun prepare¹()() {
+//│   return make⁰()()
+//│ };
+//│ @private
+//│ define init⁰ as fun init¹(c) {
+//│   set c.x⁰ = 42;
+//│   return lambda$⁰(c)
+//│ };
+//│ define make¹ as fun make⁰()() {
+//│   let tmp, eta$res;
+//│   set tmp = new mut Cell⁰(0);
+//│   set eta$res = init¹(tmp);
+//│   return eta$res()
+//│ };
+//│ return prepare¹()()
+//│ —————————————————| Output |—————————————————————————————————————————————————————————————————————————
+//│ = 42
+
+#config(flowBasedOpt: Some(FlowBasedOpt(mono: false)))
+
+// factory can call the expanded inner directly, even before its definition.
+// The two lists of fill already supply all its parameters.
+:checkIR
+:soir
+:expect 42
+@pure fun factory() = inner()
+@pure private fun inner() = fill(new mut Cell(0))(40)
+private fun fill(c: Cell)(x: Int) =
+  set c.x = x
+  @affine(0) (y) => c.x + y
+factory()(2)
+//│ ——————————————| Optimized IR |——————————————————————————————————————————————————————————————————————
+//│ let lambda, lambda$, factory_inner$inner, factory$factory, factory_inner$inner1;
+//│ @private @private
+//│ define factory_inner$inner as fun factory_inner$inner⁰()(eta$0$0) {
+//│   let tmp, eta$res;
+//│   set tmp = new mut Cell⁰(0);
+//│   set eta$res = fill⁰(tmp)(40);
+//│   return eta$res(eta$0$0)
+//│ };
+//│ @private
+//│ define factory$factory as fun factory$factory⁰()(eta$0$0) {
+//│   return factory_inner$inner⁰()(eta$0$0)
+//│ };
+//│ @private @private
+//│ define factory_inner$inner1 as fun factory_inner$inner¹()(eta$0$0) {
+//│   let tmp, eta$res;
+//│   set tmp = new mut Cell⁰(0);
+//│   set eta$res = fill⁰(tmp)(40);
+//│   return eta$res(eta$0$0)
+//│ };
+//│ @inline @private @affine(1)
+//│ define lambda$ as fun lambda$¹(c)(y) {
+//│   return lambda¹(c, y)
+//│ };
+//│ @private @affine(0)
+//│ define lambda as fun lambda¹(c, y) {
+//│   return +⁰(c.x⁰, y)
+//│ };
+//│ define factory⁰ as fun factory¹()(eta$0$0) {
+//│   return factory_inner$inner¹()(eta$0$0)
+//│ };
+//│ @private
+//│ define inner⁰ as fun inner¹()(eta$0$0) {
+//│   let tmp, eta$res;
+//│   set tmp = new mut Cell⁰(0);
+//│   set eta$res = fill⁰(tmp)(40);
+//│   return eta$res(eta$0$0)
+//│ };
+//│ @private
+//│ define fill¹ as fun fill⁰(c)(x) { set c.x⁰ = x; return lambda$¹(c) };
+//│ return factory$factory⁰()(2)
+//│ —————————————————| Output |—————————————————————————————————————————————————————————————————————————
+//│ = 42

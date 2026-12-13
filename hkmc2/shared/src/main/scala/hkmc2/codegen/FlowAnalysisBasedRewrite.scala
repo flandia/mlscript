@@ -97,6 +97,13 @@ class FlowAnalysisBasedRewrite(
         val restParam = Option.when(targets.hasRestParam)(etaParam("rest", N))
         EtaParamList(LoweredParamList(ParamListFlags.empty, params, restParam)(N))
   
+  // A copied symbol already has its new signature. A forward or recursive
+  // call can still see the old definition of a symbol we rewrite in place.
+  private lazy val inPlaceParamListCounts = Map.from:
+    rewrittenSignatures.iterator.collect:
+      case ((path, sym), sig) if path.isEmpty || collector.synthesizedInstIdToFunSym.get(path).contains(sym) =>
+        sym -> sig.params.size
+
   class Rewriter(instId: InstantiationId, refreshSymbolMappingForCopy: Opt[collection.Map[Symbol, Symbol]]) extends InstantiationRewriter(instId, refreshSymbolMappingForCopy):
     
     // dead parameter elimination states and helper functions
@@ -118,8 +125,33 @@ class FlowAnalysisBasedRewrite(
       try thunk
       finally activeEtaArgss = saved
     
-    private def etaCall(base: Path): Result =
-      Call(base, activeEtaArgss.ne_!)(CallMetadata.mlsFunWithEffect, N)
+    // Eta expansion can cross a call to a function which cannot itself
+    // expand. For make() = init(cell), init may accept only (cell).
+    // Apply any remaining arguments to its result, once the call finishes.
+    private def etaReturn(res: Result): Block =
+      def callResult(value: Result, argss: Ls[Ls[Arg]]): Block =
+        val tmp = TempSymbol(N, initErasedType = N, "eta$res")
+        val call = Call(tmp.asPath, argss.ne_!)(CallMetadata.mlsFunWithEffect, res.toLoc)
+        Scoped(Set.single(tmp), Assign(tmp, value, Return(call)))
+
+      def call(fun: Path, supplied: Ls[Ls[Arg]], metadata: CallMetadata): Block =
+        val capacity = fun.targetSymbol.flatMap:
+          case f: TermSymbol => inPlaceParamListCounts.get(f).orElse(f.erasedSignature.map(_.paramLists.size))
+          case _ => N
+        val (extra, remaining) = capacity match
+          case S(n) if n > 0 => activeEtaArgss.splitAt(n - supplied.size)
+          case _ => activeEtaArgss -> Nil
+        val direct = if extra.isEmpty then res
+          else Call(fun, (supplied ::: extra).ne_!)(metadata.copy(
+            mayRaiseEffects = true,
+            annotations = metadata.annotations.filterNot(_.isInstanceOf[Annot.Pure])), res.toLoc)
+        if remaining.isEmpty then Return(direct) else callResult(direct, remaining)
+
+      res match
+      case p: Path => call(p, Nil, CallMetadata.mlsFunWithEffect)
+      case c @ Call(fun, argss) => call(fun, argss, c.metadata)
+      case _ => callResult(res, activeEtaArgss)
+    end etaReturn
     
     
     override def rewriteFunDefn(fun: FunDefn): RewrittenFunDefn =
@@ -162,21 +194,7 @@ class FlowAnalysisBasedRewrite(
           applyResult(rhs): rhs2 =>
             Assign.discard(lhs2, Assign.discard(rhs2, applySubBlock(rst)))
       case Return(res) if activeEtaArgss.nonEmpty =>
-        applyResult(res): res2 =>
-          if activeEtaArgss.isEmpty then Return(res2)
-          else res2 match
-          case p: Path =>
-            Return(etaCall(p).withLocOf(res2))
-          case c @ Call(fun, argss) =>
-            Return(
-              Call(fun, (argss ++ activeEtaArgss).ne_!)(c.metadata.copy(
-                mayRaiseEffects = true,
-                annotations = c.metadata.annotations.filterNot(_.isInstanceOf[Annot.Pure])), c.toLoc))
-          case _ =>
-            val tmp = TempSymbol(N, initErasedType = N, "eta$res")
-            Scoped(
-              Set.single(tmp),
-              Assign(tmp, res2, Return(etaCall(tmp.asPath).withLocOf(res2))))
+        applyResult(res)(etaReturn)
       case _ => super.applyBlock(b)
     
     override def applyResult(r: Result)(k: Result => Block): Block =
