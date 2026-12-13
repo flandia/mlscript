@@ -130,7 +130,7 @@ class EtaExpansionSolver(val constraintSolver: FlowConstraintSolver, tl: TraceLo
   val etaExpandedFunShape: LinkedHashMap[ConcreteFunId, Ls[EtaTargets]] = LinkedHashMap.empty
 
 
-  for pf <- constraintSolver.funProdsWithDsts do
+  for pf <- constraintSolver.funProdsWithDsts if pf.canRewrite do
     def addFunShapeIfChanged(): Unit =
       def isEtaExpanded(funId: FunId, shape: Ls[EtaTargets]): Bool = funId match
         case (funSym: TermSymbol, _) =>

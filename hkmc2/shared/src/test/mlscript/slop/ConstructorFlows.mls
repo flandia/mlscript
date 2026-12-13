@@ -1,0 +1,93 @@
+:.
+:js
+
+#config(inlining: None, liftDefns: Some(LiftDefns), flowBasedOpt: Some(FlowBasedOpt(debugDpe: true, mono: false)))
+//│ dead-param-elim > >>> dead-param-elim results >>>
+//│ dead-param-elim > <<< dead-param-elim results <<<
+
+
+// The parent receives its arguments in reverse order. Only the second argument of
+// choose flows into the inherited field. The other field comes from a body definition.
+:checkIR
+:expect [22, 20]
+class Parent(val answer, val other)
+class Reversed(first, second) extends Parent(second, first)
+class Alias(input) { val answer = input }
+private fun choose(x, y) = Reversed(x, y).answer()
+private fun invoke(x) = Alias(x).answer()
+[choose(() => 0, () => 22), invoke(() => 20)]
+//│ dead-param-elim > >>> dead-param-elim results >>>
+//│ dead-param-elim > choose⁰#0 @ choose¹ -> eliminable: {0}
+//│ dead-param-elim > <<< dead-param-elim results <<<
+//│ = [22, 20]
+
+
+// The two analyses of the same constructor disagree on which argument is dead.
+// Both callbacks have to keep the calling convention of the shared call site.
+:checkIR
+:expect [20, 22]
+class Apply(k) { val result = k(20, 22) }
+private fun first(a, b) = a
+private fun second(a, b) = b
+private fun run(k) = Apply(k).result
+[run(first), run(second)]
+//│ dead-param-elim > >>> dead-param-elim results >>>
+//│ dead-param-elim > <<< dead-param-elim results <<<
+//│ = [20, 22]
+
+
+#config(flowBasedOpt: Some(FlowBasedOpt(debugDpe: false, logEffects: true, mono: false)))
+//│ flow-analysis > >>> effect-analysis results >>>
+//│ flow-analysis > <<< effect-analysis results <<<
+
+
+// The callback effect belongs to the allocation that invokes it.
+:checkIR
+:expect [1, 42]
+let count = 0
+class Invoke(k) { val result = k() }
+private fun use(k) =
+  let unused = Invoke(k)
+  42
+private fun bump() = set count += 1
+let answer = use(() => 0)
+use(bump)
+[count, answer]
+//│ flow-analysis > >>> effect-analysis results >>>
+//│ flow-analysis > function bump⁰#0 @ bump² -> UnsafeEta
+//│ flow-analysis > function bump⁰#0 @ bump¹ -> UnsafeEta
+//│ flow-analysis > function lambda⁰#0 @ lambda² -> Pure
+//│ flow-analysis > function lambda⁰#0 @ lambda¹ -> Pure
+//│ flow-analysis > function use⁰#0 @ use² -> UnsafeEta
+//│ flow-analysis > function use⁰#0 @ use³ -> UnsafeEta
+//│ flow-analysis > function use⁰#0 @ use¹ -> Pure
+//│ flow-analysis > call +⁰@result²#0 @ bump² -> Pure
+//│ flow-analysis > call +⁰@result²#0 @ bump¹ -> Pure
+//│ flow-analysis > call k@result⁰#0 @ Invoke⁰ -> UnsafeEta
+//│ flow-analysis > call k@result⁰#0 @ use².result¹ -> UnsafeEta
+//│ flow-analysis > call k@result⁰#0 @ use³.result¹ -> UnsafeEta
+//│ flow-analysis > call k@result⁰#0 @ use¹.result¹ -> Pure
+//│ flow-analysis > call use⁰@result³#0 @ <root> -> Pure
+//│ flow-analysis > call use⁰@result⁴#0 @ <root> -> UnsafeEta
+//│ flow-analysis > <<< effect-analysis results <<<
+//│ = [1, 42]
+//│ answer = 42
+//│ count = 1
+
+
+#config(flowBasedOpt: None)
+
+
+// Neither end of a fusion can depend on a copy of a constructor body. A match
+// inside it keeps the outer argument, and a match outside keeps the inner Box.
+:checkIR
+:deforest
+:expect [20, 22]
+data class Box(value)
+class Read(box) { val result = if box is Box(x) then x else 0 }
+class Wrap(n) { val result = Box(n) }
+private fun read(x) = if x is Box(n) then n else 0
+[Read(Box(20)).result, read(Wrap(22).result)]
+//│ deforest > >>> fusing >>>
+//│ deforest > <<< fusing <<<
+//│ = [20, 22]

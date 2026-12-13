@@ -93,8 +93,8 @@ class DeforestFusionSolver(val constraintSolver: FlowConstraintSolver)(using Con
       val canSkipConstruction = ctor.exprId.getResult match
         // Fusion omits the constructor body and qualifier, so neither may have effects.
         // Matching argument counts prevents the rewrite from dropping argument evaluations.
-        case CtorProducer(_, args, selectedFrom) => args.length == ctor.args.length &&
-          selectedFrom.forall(_.isPure) && ConstructorElision.isHarmless(ctor.ctor)
+        case CtorProducer(_, args, selectedFrom) => ctor.canRewrite && ctor.canElide &&
+          selectedFrom.forall(_.isPure) && ctor.argumentFields.size == args.size
         case _ => false
       if !canSkipConstruction || dests.exists(_.isInstanceOf[MarkerConsStrat]) then
         N
@@ -103,7 +103,7 @@ class DeforestFusionSolver(val constraintSolver: FlowConstraintSolver)(using Con
           case d: Dtor => Left(d)
           case fs: FieldSel => Right(fs)
           case _ => die
-        if sels.nonEmpty && !ConstructorElision.preservesParameterFields(ctor) then N
+        if !sels.forall(s => ctor.argumentFields.contains(s.field)) then N
         else if dtors.size == 0 && selsSelectingTheSameSymbol(sels) then
           S(FinalDestSel(
             sels.map(_.concreteId),
@@ -131,7 +131,7 @@ class DeforestFusionSolver(val constraintSolver: FlowConstraintSolver)(using Con
     val consRoots =
       for
         dtor <- constraintSolver.ctorConssWithSrcs
-        if dtor.srcs.contains(UnknownProd)
+        if !dtor.canRewrite || dtor.srcs.contains(UnknownProd)
       yield dtor
 
     val unconsumed = constraintSolver.collector.allRealCtors.iterator.filter: ctor =>
@@ -141,7 +141,7 @@ class DeforestFusionSolver(val constraintSolver: FlowConstraintSolver)(using Con
     // as `c`'s fields keep their declared types
     def storedCtorsKeptUnfused(c: Ctor): Iterator[Ctor] =
       for
-        (field, arg) <- c.args.iterator
+        (field, arg) <- c.fields.iterator
         stored <- arg match
           case stored: Ctor => Iterator.single(stored)
           case v: ValVar => v.lowerBounds.iterator.collect:
