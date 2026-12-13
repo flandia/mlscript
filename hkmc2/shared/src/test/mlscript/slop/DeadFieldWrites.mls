@@ -1,0 +1,219 @@
+:.
+:js
+
+#config(inlining: None, liftDefns: Some(LiftDefns), flowBasedOpt: Some(FlowBasedOpt(debugDce: true, mono: true)))
+//│ dead-constructor-elim > >>> dead-constructor-elim results >>>
+//│ dead-constructor-elim > <<< dead-constructor-elim results <<<
+
+class Cell(mut val x: Int)
+class Plain(@js.plainField mut val x: Int)
+declare fun unknown(o): Anything
+//│ dead-constructor-elim > >>> dead-constructor-elim results >>>
+//│ dead-constructor-elim > <<< dead-constructor-elim results <<<
+
+
+// The same public field is live on b and dead on a. Keep the evaluation of
+// the receiver and right-hand side in that order, including their effects.
+:checkIR
+:soir
+:expect [12, 42]
+let trace = 0
+private fun receiver(c: Cell): Cell =
+  set trace = trace * 10 + 1
+  c
+private fun value(): Int =
+  set trace = trace * 10 + 2
+  7
+private fun run(a: Cell, b: Cell) =
+  set receiver(a).x = value()
+  set b.x = 42
+  b.x
+let answer = run(new Cell(0), new Cell(0))
+[trace, answer]
+//│ dead-constructor-elim > >>> dead-constructor-elim results >>>
+//│ dead-constructor-elim > eliminable write: tmp.x
+//│ dead-constructor-elim > <<< dead-constructor-elim results <<<
+//│ ——————————————| Optimized IR |——————————————————————————————————————————————————————————————————————
+//│ let tmp, tmp1;
+//│ @private
+//│ define receiver⁰ as fun receiver¹(c) {
+//│   let tmp2, tmp3;
+//│   set tmp2 = *⁰(trace⁰, 10);
+//│   set tmp3 = +⁰(tmp2, 1);
+//│   set trace⁰ = tmp3;
+//│   return c
+//│ };
+//│ @private
+//│ define value⁰ as fun value¹() {
+//│   let tmp2, tmp3;
+//│   set tmp2 = *⁰(trace⁰, 10);
+//│   set tmp3 = +⁰(tmp2, 2);
+//│   set trace⁰ = tmp3;
+//│   return 7
+//│ };
+//│ @private
+//│ define run⁰ as fun run¹(a, b) {
+//│   do receiver¹(a);
+//│   do value¹();
+//│   set b.x⁰ = 42;
+//│   return b.x⁰
+//│ };
+//│ set trace⁰ = 0;
+//│ set tmp = new Cell⁰(0);
+//│ set tmp1 = new Cell⁰(0);
+//│ set answer⁰ = run¹(tmp, tmp1);
+//│ return [trace⁰, answer⁰]
+//│ —————————————————| Output |—————————————————————————————————————————————————————————————————————————
+//│ = [12, 42]
+//│ answer = 42
+//│ trace = 12
+
+
+// The store can reach either cell. The read of a keeps the store live.
+:checkIR
+:expect [0, 42]
+private fun update(a: Cell, b: Cell, chooseA) =
+  val c: Cell = if chooseA then a else b
+  set c.x = 42
+  a.x
+[update(new Cell(0), new Cell(0), false), update(new Cell(0), new Cell(0), true)]
+//│ dead-constructor-elim > >>> dead-constructor-elim results >>>
+//│ dead-constructor-elim > <<< dead-constructor-elim results <<<
+//│ = [0, 42]
+
+
+// A read outside a function still observes the store. Only x is unused.
+:checkIR
+:expect 42
+class Pair(mut val x: Int, mut val y: Int)
+let p = new Pair(0, 0) in
+  set p.x = 1
+  set p.y = 42
+  p.y
+//│ dead-constructor-elim > >>> dead-constructor-elim results >>>
+//│ dead-constructor-elim > eliminable write: p.x
+//│ dead-constructor-elim > <<< dead-constructor-elim results <<<
+//│ = 42
+
+
+// A dynamic read can observe a prior static assignment.
+:checkIR
+:expect 42
+private fun dynamic(c: Cell) =
+  set c.x = 42
+  c.("x")
+dynamic(new Cell(0))
+//│ dead-constructor-elim > >>> dead-constructor-elim results >>>
+//│ dead-constructor-elim > <<< dead-constructor-elim results <<<
+//│ = 42
+
+
+// A receiver returned from a public function or passed to unknown code can be read.
+:checkIR
+:soir
+fun make() =
+  let c = new Cell(0)
+  set c.x = 1
+  c
+fun escape() =
+  let c = new Cell(0)
+  set c.x = 2
+  unknown(c)
+fun update(c: Cell) = set c.x = 3
+//│ dead-constructor-elim > >>> dead-constructor-elim results >>>
+//│ dead-constructor-elim > <<< dead-constructor-elim results <<<
+//│ ——————————————| Optimized IR |——————————————————————————————————————————————————————————————————————
+//│ define make⁰ as fun make¹() {
+//│   let c;
+//│   set c = new Cell⁰(0);
+//│   set c.x⁰ = 1;
+//│   return c
+//│ };
+//│ define escape⁰ as fun escape¹() {
+//│   let c;
+//│   set c = new Cell⁰(0);
+//│   set c.x⁰ = 2;
+//│   return globalThis⁰.unknown⁰(c)
+//│ };
+//│ define update⁰ as fun update¹(c) { set c.x⁰ = 3; return runtime⁰.Unit⁰ };
+//│ end
+//│ —————————————————| Output |—————————————————————————————————————————————————————————————————————————
+
+
+// A class method runs in strict mode. The write to a frozen data property
+// must still throw even though no one reads the field.
+:checkIR
+:re
+class Strict() with
+  fun frozen() =
+    let p = new Plain(0)
+    set p.x = 42
+    0
+new Strict().frozen()
+//│ dead-constructor-elim > >>> dead-constructor-elim results >>>
+//│ dead-constructor-elim > <<< dead-constructor-elim results <<<
+//│ ═══[RUNTIME ERROR] TypeError: Cannot assign to read only property 'x' of object '[object Object]'
+
+
+// A single constructor body serves both calls. Its assignment must survive
+// even though only the second allocation has an observable target.
+:checkIR
+:expect 42
+class Writer(c: Cell) with
+  set c.x = 42
+private fun run(a: Cell, b: Cell) =
+  let unused = new Writer(a)
+  let used = new Writer(b)
+  b.x
+run(new Cell(0), new Cell(0))
+//│ dead-constructor-elim > >>> dead-constructor-elim results >>>
+//│ dead-constructor-elim > <<< dead-constructor-elim results <<<
+//│ = 42
+
+
+#config(flowBasedOpt: Some(FlowBasedOpt(debugDce: true, mono: false)))
+//│ dead-constructor-elim > >>> dead-constructor-elim results >>>
+//│ dead-constructor-elim > <<< dead-constructor-elim results <<<
+
+
+// The same helper receives different receivers at its two reference sites.
+:checkIR
+:soir
+:expect 42
+private fun store(c: Cell) = set c.x = 42
+private fun run(a: Cell, b: Cell) =
+  store(a)
+  store(b)
+  b.x
+run(new Cell(0), new Cell(0))
+//│ dead-constructor-elim > >>> dead-constructor-elim results >>>
+//│ dead-constructor-elim > eliminable write: c.x
+//│ dead-constructor-elim > <<< dead-constructor-elim results <<<
+//│ ——————————————| Optimized IR |——————————————————————————————————————————————————————————————————————
+//│ let tmp, tmp1, run_store$store, run$run;
+//│ @private @private
+//│ define run_store$store as fun run_store$store⁰(c) {
+//│   return runtime⁰.Unit⁰
+//│ };
+//│ @private @private
+//│ define run$run as fun run$run⁰(a, b) {
+//│   do run_store$store⁰(a);
+//│   do store⁰(b);
+//│   return b.x⁰
+//│ };
+//│ @private
+//│ define store¹ as fun store⁰(c) {
+//│   set c.x⁰ = 42;
+//│   return runtime⁰.Unit⁰
+//│ };
+//│ @private
+//│ define run² as fun run³(a, b) {
+//│   do store⁰(a);
+//│   do store⁰(b);
+//│   return b.x⁰
+//│ };
+//│ set tmp = new Cell⁰(0);
+//│ set tmp1 = new Cell⁰(0);
+//│ return run$run⁰(tmp, tmp1)
+//│ —————————————————| Output |—————————————————————————————————————————————————————————————————————————
+//│ = 42

@@ -1,0 +1,21 @@
+:.
+
+// Wasm stores the unboxed value in a struct field. Discarding the store to
+// a must still evaluate the Int32-producing call exactly once.
+:noInline
+:checkIR
+:flowBasedOpt debugDce
+:expect 42
+private class Box(mut val x: Int32)
+private fun next(b: Box): Int32 =
+  set b.x = wasm.i32.add(b.x, wasm.i32.const(1))
+  wasm.i32.const(7)
+private fun update(a: Box, b: Box): Int32 =
+  set a.x = next(b)
+  b.x
+update(new Box(wasm.i32.const(0)), new Box(wasm.i32.const(41)))
+//│ dead-constructor-elim > >>> dead-constructor-elim results >>>
+//│ dead-constructor-elim > eliminable write: a.x
+//│ dead-constructor-elim > <<< dead-constructor-elim results <<<
+//│ Wasm result:
+//│ = 42
