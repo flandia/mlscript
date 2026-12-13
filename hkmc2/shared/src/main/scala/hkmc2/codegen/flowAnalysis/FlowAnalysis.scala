@@ -550,7 +550,7 @@ class FlowPreAnalyzer(val pgrm: Program)(using
     val primitiveStratVar = ValVar.fresh("unknown", N, N)
     val definedClasses = MutSet.empty[ClassSymbol]
     val rootFunDefns = LinkedHashMap.empty[TermSymbol, FunDefn]
-    val rootValDefns = LinkedHashMap.empty[TermSymbol, ValDefn]
+    val exposedVals = LinkedHashSet.empty[TermSymbol]
     val funSymToFunDefn = MutMap.empty[TermSymbol, FunDefn]
     val matchScrutToMatchBlock = MutMap.empty[ResultId, Match]
     val unstableScrutinees = MutSet.empty[LocalVarSymbol]
@@ -876,8 +876,13 @@ class FlowPreAnalyzer(val pgrm: Program)(using
   
   override def applyValDefn(defn: ValDefn): Unit =
     ctxTracker.registerStratVar(defn.tsym, defn.tsym.nme)
+    // Lowering leaves worksheet bindings outside Scoped. The worksheet
+    // displays these values, so even a private cell has a potential reader.
     if ctxTracker.isTopLvlLikeModuleCtx then
-      res.rootValDefns.addOne(defn.tsym -> defn)
+      val local = ctxTracker.getAllCtx.exists:
+        case InCtx.Scped(scope) => scope.syms.contains(defn.sym)
+        case _ => false
+      if !local || (defn.visibility is Visibility.Public) then res.exposedVals += defn.tsym
     currentCaptureInfo.foreach(_.locallyDefined += defn.tsym)
     applyPath(defn.rhs)
   
@@ -1384,11 +1389,8 @@ class FlowConstraintsCollector(
           if mono || stratVar.generatedForFun.isEmpty
         do cc.constrain(stratVar, NonAffine)
 
-      for
-        (tsym, defn) <- preAnalyzer.res.rootValDefns
-        if defn.visibility is Visibility.Public
-      do
-        cc.constrain(generatedVars(tsym), UnknownCons)
+      for sym <- preAnalyzer.res.exposedVals do
+        cc.constrain(generatedVars(sym), UnknownCons)
 
       if mono then
         for

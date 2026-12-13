@@ -1,0 +1,34 @@
+:.
+:js
+#config(inlining: None, liftDefns: Some(LiftDefns), flowBasedOpt: Some(FlowBasedOpt(mono: true)))
+
+// The worksheet displays this binding. No source expression in the block
+// observes the write.
+:checkIR
+class Cell(mut val n)
+private val saved = new mut Cell(3)
+set saved.n = 42
+//│ saved = Cell(42)
+
+:checkIR
+:expect 42
+saved.n
+//│ = 42
+
+
+#config(flowBasedOpt: Some(FlowBasedOpt(mono: false)))
+
+// This time the observed cell travels through a call and a field.
+:checkIR
+class Container(val inner)
+private fun make() =
+  let c = new mut Cell(0)
+  set c.n = 12
+  new Container(c)
+private val box = make()
+//│ box = Container(Cell(12))
+
+:checkIR
+:expect 12
+box.inner.Cell#n
+//│ = 12
