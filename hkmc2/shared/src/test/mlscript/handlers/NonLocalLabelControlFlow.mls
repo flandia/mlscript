@@ -143,7 +143,9 @@ continueFromNestedFunctionWithEffects()
 //│   return loop⁰(scope0$cap, nonLocalHandler$root)
 //│ };
 //│ define Capture$scope0 as class Capture$scope0¹ {
+//│   val i$0¹;
 //│   constructor Capture$scope0⁰(i$0) {
+//│     @js.plainField
 //│     define i$0¹ as val i$0⁰ = i$0;
 //│     end
 //│   }

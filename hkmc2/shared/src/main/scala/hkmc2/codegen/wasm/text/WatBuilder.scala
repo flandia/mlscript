@@ -766,16 +766,15 @@ class WatBuilder(private val ctx: Ctx, linking: FileCompilation)(using TraceLogg
     case cls: BaseTypeSymbol => cls
     case other => lastWords(s"Wasm class `${defn.sym.nme}` is not defined by a class or object symbol: $other")
 
-  /** Returns the elaborated semantic class definition for this lowered class. */
-  private def semanticClassDef(defn: ClsLikeDefn)(using Raise): hkmc2.semantics.ClassLikeDef =
+  /** Source methods include abstract declarations which have no lowered body.
+    * A capture class is generated during lifting and has only fields.
+    */
+  private def semanticMethodDefs(defn: ClsLikeDefn): List[TermDefinition] =
     defn.isym.defn match
-      case S(clsDef: hkmc2.semantics.ClassLikeDef) => clsDef
+      case S(clsDef: hkmc2.semantics.ClassLikeDef) => clsDef.body.methods
+      case N if defn.methods.isEmpty => Nil
       case _ =>
         lastWords(s"Expected definition of class `${defn.sym}` to be present")
-
-  /** Returns the elaborated source methods for this class. */
-  private def semanticMethodDefs(defn: ClsLikeDefn)(using Raise): List[TermDefinition] =
-    semanticClassDef(defn).body.methods
 
   /** Resolves the exact overridden parent method symbol for `methodDef`, if any. */
   private def overriddenParentMethodSym(
