@@ -25,12 +25,11 @@ data class A(x) with
     fun getB() = x + y
   fun getA() = 
     // NOTE: The Term.Resolved PR made it so `this.B` gets resolved correctly.
-    // Explicitly binding `t = this` reproduces the previous error
+    // Explicitly binding `t = this` used to expose the missing member after lifting.
     let t = this
     t.B(2).getB()
 A(1).getA()
-//│ ═══[RUNTIME ERROR] TypeError: this.B is not a function
-//│ ═══[RUNTIME ERROR] Expected: '3', got: 'undefined'
+//│ = 3
 
 // This is due to the order of classes after lifting
 class Test

@@ -1,0 +1,136 @@
+:.
+
+// The two owners contain different numbers. Passing this for o gives 3.
+:noInline
+:lift
+:checkIR
+:flowBasedOpt off
+:expect 42
+class Holder(x: Int32) with
+  private class Inner(y: Int32) with
+    fun answer(): Int32 = wasm.i32.add(x, y)
+  fun call(o: Holder): Int32 = new o.Inner(wasm.i32.const(2)).answer()
+new Holder(wasm.i32.const(1)).call(new Holder(wasm.i32.const(40)))
+//│ Wasm result:
+//│ = 42
+
+
+// The lifted helper must receive o, even when its only use is a qualifier.
+:noInline
+:lift
+:checkIR
+:flowBasedOpt off
+:expect 42
+class Server(x: Int32) with
+  private class Query(y: Int32) with
+    fun run(): Int32 = wasm.i32.add(x, y)
+  fun via(o: Server): Int32 =
+    fun later(): Int32 = new o.Query(wasm.i32.const(2)).run()
+    later()
+new Server(wasm.i32.const(1)).via(new Server(wasm.i32.const(40)))
+//│ Wasm result:
+//│ = 42
+
+
+// A reference can precede the definition of the owner in the lowered block.
+:noInline
+:lift
+:checkIR
+:flowBasedOpt off
+:expect 42
+class Public(x: Int32) with
+  class Produce(y: Int32) with
+    fun total(): Int32 = wasm.i32.add(x, y)
+private fun createPublic(o: Public): Int32 = new o.Produce(wasm.i32.const(2)).total()
+createPublic(new Public(wasm.i32.const(40)))
+//│ Wasm result:
+//│ = 42
+
+
+// The top-level block can also instantiate a member directly.
+:noInline
+:lift
+:checkIR
+:flowBasedOpt off
+:expect 42
+class Top(x: Int32) with
+  class Compute(y: Int32) with
+    fun total(): Int32 = wasm.i32.add(x, y)
+let o = new Top(wasm.i32.const(40))
+new o.Compute(wasm.i32.const(2)).total()
+//│ Wasm result:
+//│ = 42
+
+
+// A member constructor that needs no captures still moves to the top level.
+:noInline
+:lift
+:checkIR
+:flowBasedOpt off
+:expect 42
+class Missing(x: Int32) with
+  class Arg(y: Int32) with
+    fun total(): Int32 = y
+  fun via(o: Missing): Int32 = o.Arg(wasm.i32.const(42)).total()
+new Missing(wasm.i32.const(1)).via(new Missing(wasm.i32.const(40)))
+//│ Wasm result:
+//│ = 42
+
+
+// Evaluating the argument of super needs a temporary in a nested scope.
+// The saved qualifier of the superclass is still an argument to super.
+:noInline
+:lift
+:checkIR
+:flowBasedOpt off
+:expect 42
+class Office(n: Int32) with
+  class Registrar(x: Int32) with
+    fun answer(): Int32 = wasm.i32.add(n, x)
+private fun use(o: Office): Int32 =
+  class Worker extends o.Registrar(wasm.i32.const(2))
+  new Worker().answer()
+use(new Office(wasm.i32.const(40)))
+//│ Wasm result:
+//│ = 42
+
+
+// The leaf closes over a grandparent. The two Mid instances have
+// different roots, so passing the enclosing root would give 3.
+:noInline
+:lift
+:checkIR
+:flowBasedOpt off
+:expect 42
+class Root(x: Int32) with
+  class Mid(y: Int32) with
+    class Leaf(z: Int32) with
+      fun answer(): Int32 = wasm.i32.add(x, z)
+    fun take(o: Mid): Int32 = new o.Leaf(wasm.i32.const(2)).answer()
+  fun test(other: Root): Int32 =
+    new Mid(wasm.i32.const(0)).take(new other.Mid(wasm.i32.const(0)))
+new Root(wasm.i32.const(1)).test(new Root(wasm.i32.const(40)))
+//│ Wasm result:
+//│ = 42
+
+
+// The selected receiver changes in a lifted function. Reading it after
+// the call requires the capture class to hold the receiver.
+:noInline
+:lift
+:checkIR
+:flowBasedOpt off
+:expect 42
+class Family(n: Int32) with
+  class Kid(x: Int32) with
+    fun res(): Int32 = wasm.i32.add(n, x)
+  fun get(o: Family): Int32 =
+    let recv = new Family(wasm.i32.const(0))
+    fun swap(): Int32 =
+      set recv = o
+      wasm.i32.const(0)
+    swap()
+    new recv.Kid(wasm.i32.const(2)).res()
+new Family(wasm.i32.const(1)).get(new Family(wasm.i32.const(40)))
+//│ Wasm result:
+//│ = 42

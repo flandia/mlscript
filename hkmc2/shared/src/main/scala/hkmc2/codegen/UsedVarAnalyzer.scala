@@ -67,13 +67,16 @@ class UsedVarAnalyzer(b: Block, scopeData: ScopeData)(using State):
         case l: Label if l.loop =>
           accessed.refdDefns.add(l.label)
           applySubBlock(l.rest)
-        case d: Define => d.defn match
-          case v: ValDefn =>
-            applyDefn(v)
-            applySubBlock(d.rest)
-          case c @ ClsLikeDefn(k = syntax.Obj) =>
-            accessed.refdDefns.add(c.isym)
-          case _ => applySubBlock(d.rest)
+        case Define(defn, rest) =>
+          defn match
+            case v: ValDefn => applyDefn(v)
+            // The owner must carry the free variables of a member class.
+            // Its constructor can escape through a selection on the instance,
+            // even if the owner never instantiates it directly.
+            case c: ClsLikeDefn if (c.k is syntax.Obj) || c.isInstanceMember =>
+              accessed.refdDefns.add(c.isym)
+            case _ => ()
+          applySubBlock(rest)
         
         case _ => super.applyBlock(b)
       
@@ -81,6 +84,11 @@ class UsedVarAnalyzer(b: Block, scopeData: ScopeData)(using State):
         case Value.SimpleRef(_: BuiltinSymbol) => super.applyPath(p)
         case RefOfDefn(SDSym(dSym), _) =>
           val node = scopeData.getNode(dSym)
+          // A lifted constructor takes its receiver as an argument. A helper
+          // that instantiates o.Inner must therefore also capture o.
+          def followRef(target: ScopedInfo): Unit =
+            accessed.refdDefns.add(target)
+            super.applyPath(p)
           node.obj match
             // Here, we add an edge to a definition, even if it is the result of a field selection, if it is:
             // - Lifted, but not an object
@@ -89,16 +97,13 @@ class UsedVarAnalyzer(b: Block, scopeData: ScopeData)(using State):
             // Otherwise, we ignore the disambiguated symbol and traverse into the the selection's path. Once
             // we reach the "base" reference to an object, then we add a reference to that as required.
             
-            case ScopedObject.Func(isMethod = S(MethodKind.ModMethod)) =>
-              accessed.refdDefns.add(node.obj.toInfo)
-              super.applyPath(p)
-            case ScopedObject.Func(isMethod = N) =>
-              accessed.refdDefns.add(node.obj.toInfo)
-              super.applyPath(p)
+            case ScopedObject.Func(isMethod = S(MethodKind.ModMethod) | N) => followRef(dSym)
             case ScopedObject.ValDef(_) =>
               accessed.refdDefns.add(node.obj.toInfo)
-            case _ if node.isLifted && !isObj(node) => accessed.refdDefns.add(node.obj.toInfo)
-            case ScopedObject.ClassCtor(cls) if scopeData.getNode(cls).isLifted => accessed.refdDefns.add(node.obj.toInfo)
+            case _ if node.isLifted && !isObj(node) => followRef(dSym)
+            // The lifted class replaces its constructor wrapper, so there
+            // is no constructor property for a nested helper to capture.
+            case ScopedObject.ClassCtor(cls) if scopeData.getNode(cls).isLifted => followRef(cls.isym)
             case _ => p match
               case _: Value.Ref => node.obj match
                 case c: ScopedObject.Class if c.isObj =>
@@ -140,7 +145,12 @@ class UsedVarAnalyzer(b: Block, scopeData: ScopeData)(using State):
         // arbitrary ways, which includes calling any of this class's methods.
         val res = blkAccessesShallow(c.preCtor) ++ blkAccessesShallow(c.ctor)
         val parentClsSym = getParentCls(c)
-        res.copy(refdDefns = res.refdDefns ++ c.methods.map(_.dSym) ++ parentClsSym.toSet)
+        // A lifted superclass takes the receiver saved by the extends clause.
+        val withParent = c.parentPath match
+          case S(Select(Value.RefLike(sym: LocalOrReceiverSymbol), _))
+              if parentClsSym.exists(s => scopeData.getNode(s).isLifted) => res.addAccess(sym)
+          case _ => res
+        withParent.copy(refdDefns = res.refdDefns ++ c.methods.iterator.map(_.dSym) ++ parentClsSym)
       case ScopedObject.ClassCtor(cls) =>
         // Recall that we interpret the ctor as just another function in the same scope
         // as the corresponding class, and initializes the class.
@@ -442,13 +452,20 @@ class UsedVarAnalyzer(b: Block, scopeData: ScopeData)(using State):
                 reqCapture += l
                 hasMutator += l
 
+        // In swap() followed by new o.Inner(), the constructor selection
+        // observes the assignment to o even when no argument mentions it.
+        def readQualifier(p: Path): Unit = p match
+          case Select(qual, _) => applyPath(qual)
+          case _ => ()
+
         override def applyResult(r: Result): Unit = 
           r match
           case Call(Value.RefLike(sym), argss) if sym === State.superSymbol =>
             argss.foreach(_.foreach(super.applyArg(_)))
             superClass.foreach: d =>
               handleCalledScope(d)
-          case Call(RefOfDefn(SDSym(d), _), argss) =>
+          case Call(target @ RefOfDefn(SDSym(d), _), argss) =>
+            readQualifier(target)
             argss.foreach(_.foreach(super.applyArg(_)))
             val numArgLists = scopeData.getNode(d).obj match
               case ScopedObject.Func(fun, _) => fun.params.size.min(1)
@@ -461,13 +478,16 @@ class UsedVarAnalyzer(b: Block, scopeData: ScopeData)(using State):
             if numArgLists != argss.size then handleScopeRef(d)
              // Fully applied, we can treat it as a call
             else handleCalledScope(d)
-          case Instantiate(mut, RefOfDefn(SDSym(d), _), argss) =>
+          case Instantiate(_, target @ RefOfDefn(SDSym(d), _), argss) =>
+            readQualifier(target)
             argss.foreach(_.foreach(super.applyArg(_)))
             handleCalledScope(d)
           case _ => super.applyResult(r)
         
         override def applyPath(p: Path): Unit = p match
-          case RefOfDefn(SDSym(d), _) => handleScopeRef(d)
+          case RefOfDefn(SDSym(d), _) =>
+            readQualifier(p)
+            handleScopeRef(d)
           case Value.RefLike(sym: LocalOrReceiverSymbol) => sym match
             case l: LocalVarSymbol => if hasMutator.contains(l) then reqCapture += l
             case _: ClassLikeDefSymbol =>
