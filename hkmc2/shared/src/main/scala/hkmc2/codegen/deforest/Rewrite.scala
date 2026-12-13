@@ -110,7 +110,7 @@ class DeforestRewriter(val solver: DeforestFusionSolver, additionalTopLevelSymbo
             sel,
             locally:
               val selInfo = solver.fusingDtorInfo(sel).asInstanceOf[FieldSel]
-              val clsNme = selInfo.selectsFrom.ctorClsName
+              val clsNme = selInfo.owner.ctorClsName
               fieldSym.getOrElseUpdate(
                 selInfo.field,
                 new VarSymbol(

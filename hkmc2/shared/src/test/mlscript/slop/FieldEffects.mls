@@ -1,0 +1,317 @@
+:.
+:js
+
+#config(inlining: None, liftDefns: Some(LiftDefns), flowBasedOpt: Some(FlowBasedOpt(logEffects: true, mono: true)))
+//│ flow-analysis > >>> effect-analysis results >>>
+//│ flow-analysis > <<< effect-analysis results <<<
+
+class Cell(mut val x: Int)
+class Pair(mut val x: Int, mut val y: Int)
+declare fun unknown(o): Anything
+//│ flow-analysis > >>> effect-analysis results >>>
+//│ flow-analysis > <<< effect-analysis results <<<
+
+
+// A later write to x makes the earlier read observable. Expanding snapshot
+// would move the read past the write. The other field stays constant.
+:checkIR
+:expect [1, 2, 3]
+private fun snapshot(p: Pair) =
+  let n = p.x
+  @affine(0) () => n
+private fun selectY(p: Pair) = p.y
+private fun change(p: Pair) = set p.x = 3
+private fun run(p: Pair) =
+  let before = snapshot(p)
+  change(p)
+  [before(), selectY(p), p.x]
+run(new Pair(1, 2))
+//│ flow-analysis > >>> effect-analysis results >>>
+//│ flow-analysis > function change⁰#0 @ <root> -> FieldMut(x⁰)
+//│ flow-analysis > function lambda$⁰#0 @ <root> -> Pure
+//│ flow-analysis > function lambda$⁰#1 @ <root> -> Pure
+//│ flow-analysis > function lambda⁰#0 @ <root> -> Pure
+//│ flow-analysis > function run⁰#0 @ <root> -> FieldMut(x⁰), FieldSel(x⁰)
+//│ flow-analysis > function selectY⁰#0 @ <root> -> Pure
+//│ flow-analysis > function snapshot⁰#0 @ <root> -> FieldSel(x⁰)
+//│ flow-analysis > call before⁰@result⁴#0 @ <root> -> Pure
+//│ flow-analysis > call change⁰@result³#0 @ <root> -> FieldMut(x⁰)
+//│ flow-analysis > call lambda$⁰@result¹#0 @ <root> -> Pure
+//│ flow-analysis > call lambda⁰@result⁰#0 @ <root> -> Pure
+//│ flow-analysis > call run⁰@result⁶#0 @ <root> -> FieldMut(x⁰), FieldSel(x⁰)
+//│ flow-analysis > call selectY⁰@result⁵#0 @ <root> -> Pure
+//│ flow-analysis > call snapshot⁰@result²#0 @ <root> -> FieldSel(x⁰)
+//│ flow-analysis > <<< effect-analysis results <<<
+//│ = [1, 2, 3]
+
+
+// Reading through a parent and writing through a child reach the same slot.
+:checkIR
+:expect 42
+class Child(v) extends Cell(v)
+private fun select(c: Cell) = c.x
+private fun mutate(c: Child) = set c.x = 42
+private fun run(c: Child) =
+  mutate(c)
+  select(c)
+run(new Child(0))
+//│ flow-analysis > >>> effect-analysis results >>>
+//│ flow-analysis > function mutate⁰#0 @ <root> -> FieldMut(x⁰)
+//│ flow-analysis > function run⁰#0 @ <root> -> FieldMut(x⁰), FieldSel(x⁰)
+//│ flow-analysis > function select⁰#0 @ <root> -> FieldSel(x⁰)
+//│ flow-analysis > call mutate⁰@result⁰#0 @ <root> -> FieldMut(x⁰)
+//│ flow-analysis > call run⁰@result²#0 @ <root> -> FieldMut(x⁰), FieldSel(x⁰)
+//│ flow-analysis > call select⁰@result¹#0 @ <root> -> FieldSel(x⁰)
+//│ flow-analysis > <<< effect-analysis results <<<
+//│ = 42
+
+
+// Both public symbols denote the same property. A read through Sub must keep
+// the write through Base observable.
+:checkIR
+:expect 42
+class Base with
+  @js.plainField open mut val x = 2
+class Sub extends Base with
+  @js.plainField override mut val x = 3
+private fun setIt(p: Base) = set p.x = 42
+private fun run(p: Sub) =
+  setIt(p)
+  p.x
+run(new mut Sub)
+//│ flow-analysis > >>> effect-analysis results >>>
+//│ flow-analysis > function run⁰#0 @ <root> -> FieldSel(x⁰), UnsafeEta
+//│ flow-analysis > function setIt⁰#0 @ <root> -> UnsafeEta
+//│ flow-analysis > call run⁰@result¹#0 @ <root> -> FieldSel(x⁰), UnsafeEta
+//│ flow-analysis > call setIt⁰@result⁰#0 @ <root> -> UnsafeEta
+//│ flow-analysis > <<< effect-analysis results <<<
+//│ = 42
+
+
+// Plain fields can still change while the constructor is running.
+:checkIR
+:expect 42
+class Before(@js.plainField mut val x: Int) with
+  set this.x = 42
+private fun test(p: Before) = p.x
+test(new Before(0))
+//│ flow-analysis > >>> effect-analysis results >>>
+//│ flow-analysis > function test⁰#0 @ <root> -> FieldSel(x⁰)
+//│ flow-analysis > call test⁰@result⁰#0 @ <root> -> FieldSel(x⁰)
+//│ flow-analysis > <<< effect-analysis results <<<
+//│ = 42
+
+
+// The setter survives freezing. An unknown caller can change y but cannot
+// change the ordinary frozen property x.
+:checkIR
+class Mixed(val x: Int, mut val y: Int)
+private fun readX(o: Mixed) = o.x
+private fun readY(o: Mixed) = o.y
+fun expose(n) =
+  let o = new Mixed(n, n)
+  unknown(o)
+  [readX(o), readY(o)]
+//│ flow-analysis > >>> effect-analysis results >>>
+//│ flow-analysis > function expose⁰#0 @ <root> -> FieldSel(y_for_expose⁰), UnsafeEta
+//│ flow-analysis > function readX⁰#0 @ <root> -> Pure
+//│ flow-analysis > function readY⁰#0 @ <root> -> FieldSel(y_for_expose⁰)
+//│ flow-analysis > call readX⁰@result¹#0 @ <root> -> Pure
+//│ flow-analysis > call readY⁰@result²#0 @ <root> -> FieldSel(y_for_expose⁰)
+//│ flow-analysis > call unknown@result⁰#0 @ <root> -> UnsafeEta
+//│ flow-analysis > <<< effect-analysis results <<<
+
+
+// A foreign function stored in a field can publish the receiver even without
+// explicit arguments. valueOf returns its JS this. The alias observes x and
+// changes y after snapshot has saved the original value.
+:checkIR
+:expect [42, 1]
+class Delegate(val get: () -> Anything, mut val x, mut val y)
+private fun snapshot(o: Delegate) =
+  let before = o.y
+  @affine(0) () => before
+private fun read(o: Delegate) =
+  set o.x = 42
+  let saved = snapshot(o)
+  let alias = o.get()
+  set alias.("y") = 9
+  [alias.("x"), saved()]
+read(new Delegate(globalThis.Object.prototype.valueOf, 0, 1))
+//│ flow-analysis > >>> effect-analysis results >>>
+//│ flow-analysis > function lambda$⁰#0 @ <root> -> Pure
+//│ flow-analysis > function lambda$⁰#1 @ <root> -> Pure
+//│ flow-analysis > function lambda⁰#0 @ <root> -> Pure
+//│ flow-analysis > function read⁰#0 @ <root> -> FieldMut(x⁰), FieldSel(y⁰), UnsafeEta
+//│ flow-analysis > function snapshot⁰#0 @ <root> -> FieldSel(y⁰)
+//│ flow-analysis > call get@result³#0 @ <root> -> UnsafeEta
+//│ flow-analysis > call lambda$⁰@result¹#0 @ <root> -> Pure
+//│ flow-analysis > call lambda⁰@result⁰#0 @ <root> -> Pure
+//│ flow-analysis > call read⁰@result⁵#0 @ <root> -> FieldMut(x⁰), FieldSel(y⁰), UnsafeEta
+//│ flow-analysis > call saved⁰@result⁴#0 @ <root> -> Pure
+//│ flow-analysis > call snapshot⁰@result²#0 @ <root> -> FieldSel(y⁰)
+//│ flow-analysis > <<< effect-analysis results <<<
+//│ = [42, 1]
+
+
+// A frozen plain property has no setter. Its write can throw even without a reader.
+:checkIR
+class Plain(@js.plainField mut val x: Int)
+fun writing(n) =
+  let o = new Plain(n)
+  set o.x = 2
+  @affine(0) () => n
+//│ flow-analysis > >>> effect-analysis results >>>
+//│ flow-analysis > function lambda$⁰#0 @ <root> -> Pure
+//│ flow-analysis > function lambda$⁰#1 @ <root> -> Pure
+//│ flow-analysis > function lambda⁰#0 @ <root> -> Pure
+//│ flow-analysis > function writing⁰#0 @ <root> -> UnsafeEta
+//│ flow-analysis > call lambda$⁰@result¹#0 @ <root> -> Pure
+//│ flow-analysis > call lambda⁰@result⁰#0 @ <root> -> Pure
+//│ flow-analysis > <<< effect-analysis results <<<
+
+
+// An initializer can replace a callback. The read in that callback must
+// precede the change to state.
+:checkIR
+:expect 1
+let state = 1
+class Replaced(mut val f: () -> Int) with
+  set this.f = () => state
+private fun read(o: Replaced) =
+  let n = o.f()
+  @affine(0) () => n
+fun main() =
+  let saved = read(new Replaced(() => 0))
+  set state = 2
+  saved()
+main()
+//│ flow-analysis > >>> effect-analysis results >>>
+//│ flow-analysis > function lambda$⁰#0 @ <root> -> Pure
+//│ flow-analysis > function lambda$⁰#1 @ <root> -> Pure
+//│ flow-analysis > function lambda²#0 @ <root> -> Pure
+//│ flow-analysis > function lambda¹#0 @ <root> -> Pure
+//│ flow-analysis > function lambda⁰#0 @ <root> -> UnsafeEta
+//│ flow-analysis > function main⁰#0 @ <root> -> FieldMut(f_for_main⁰), FieldSel(f_for_main⁰), UnsafeEta
+//│ flow-analysis > function read⁰#0 @ <root> -> FieldSel(f_for_main⁰), UnsafeEta
+//│ flow-analysis > call f@result¹#0 @ <root> -> UnsafeEta
+//│ flow-analysis > call lambda$⁰@result²#0 @ <root> -> Pure
+//│ flow-analysis > call lambda²@result⁰#0 @ <root> -> Pure
+//│ flow-analysis > call main⁰@result⁵#0 @ <root> -> FieldMut(f_for_main⁰), FieldSel(f_for_main⁰), UnsafeEta
+//│ flow-analysis > call read⁰@result³#0 @ <root> -> FieldSel(f_for_main⁰), UnsafeEta
+//│ flow-analysis > call saved⁰@result⁴#0 @ <root> -> Pure
+//│ flow-analysis > <<< effect-analysis results <<<
+//│ = 1
+//│ state = 2
+
+
+// The constructor wrapper uses the freezing policy of the block that emitted it.
+:noFreeze
+class Unfrozen(val x: Int)
+fun overwrite(o: Unfrozen) = @unsafe set o.x = 9
+//│ flow-analysis > >>> effect-analysis results >>>
+//│ flow-analysis > function overwrite⁰#0 @ <root> -> UnsafeEta
+//│ flow-analysis > <<< effect-analysis results <<<
+
+:checkIR
+:expect 1
+private fun snapshot(o: Unfrozen) =
+  let n = o.x
+  @affine(0) () => n
+fun check() =
+  let o = Unfrozen(1)
+  let saved = snapshot(o)
+  overwrite(o)
+  saved()
+check()
+//│ flow-analysis > >>> effect-analysis results >>>
+//│ flow-analysis > function check⁰#0 @ <root> -> FieldSel(x_for_check⁰), UnsafeEta
+//│ flow-analysis > function lambda$⁰#0 @ <root> -> Pure
+//│ flow-analysis > function lambda$⁰#1 @ <root> -> Pure
+//│ flow-analysis > function lambda⁰#0 @ <root> -> Pure
+//│ flow-analysis > function snapshot⁰#0 @ <root> -> FieldSel(x_for_check⁰)
+//│ flow-analysis > call check⁰@result⁵#0 @ <root> -> FieldSel(x_for_check⁰), UnsafeEta
+//│ flow-analysis > call lambda$⁰@result¹#0 @ <root> -> Pure
+//│ flow-analysis > call lambda⁰@result⁰#0 @ <root> -> Pure
+//│ flow-analysis > call overwrite⁰@result³#0 @ <root> -> UnsafeEta
+//│ flow-analysis > call saved⁰@result⁴#0 @ <root> -> Pure
+//│ flow-analysis > call snapshot⁰@result²#0 @ <root> -> FieldSel(x_for_check⁰)
+//│ flow-analysis > <<< effect-analysis results <<<
+//│ = 1
+
+
+// Both allocations come from make. The write to a does not affect reads of b.
+#config(flowBasedOpt: Some(FlowBasedOpt(logEffects: true, mono: false)))
+//│ flow-analysis > >>> effect-analysis results >>>
+//│ flow-analysis > <<< effect-analysis results <<<
+
+:checkIR
+:expect 5
+private fun make(n: Int): Cell = new Cell(n)
+private fun select(c: Cell) = c.x
+private fun mutate(c: Cell) = set c.x = 3
+private fun run(a: Cell, b: Cell) =
+  mutate(a)
+  select(a) + select(b)
+run(make(1), make(2))
+//│ flow-analysis > >>> effect-analysis results >>>
+//│ flow-analysis > function make⁰#0 @ make² -> Pure
+//│ flow-analysis > function make⁰#0 @ make³ -> Pure
+//│ flow-analysis > function make⁰#0 @ make¹ -> Pure
+//│ flow-analysis > function mutate⁰#0 @ mutate² -> UnsafeEta
+//│ flow-analysis > function mutate⁰#0 @ run².mutate¹ -> UnsafeEta
+//│ flow-analysis > function mutate⁰#0 @ run¹.mutate¹ -> FieldMut(x_for_make⁰)
+//│ flow-analysis > function run⁰#0 @ run² -> UnsafeEta
+//│ flow-analysis > function run⁰#0 @ run¹ -> FieldMut(x_for_make⁰), FieldSel(x_for_make⁰)
+//│ flow-analysis > function select⁰#0 @ run².select² -> UnsafeEta
+//│ flow-analysis > function select⁰#0 @ run².select¹ -> UnsafeEta
+//│ flow-analysis > function select⁰#0 @ run¹.select² -> Pure
+//│ flow-analysis > function select⁰#0 @ run¹.select¹ -> FieldSel(x_for_make⁰)
+//│ flow-analysis > function select⁰#0 @ select³ -> UnsafeEta
+//│ flow-analysis > call +⁰@result³#0 @ run² -> Pure
+//│ flow-analysis > call +⁰@result³#0 @ run¹ -> Pure
+//│ flow-analysis > call make⁰@result⁴#0 @ <root> -> Pure
+//│ flow-analysis > call make⁰@result⁵#0 @ <root> -> Pure
+//│ flow-analysis > call mutate⁰@result⁰#0 @ run² -> UnsafeEta
+//│ flow-analysis > call mutate⁰@result⁰#0 @ run¹ -> FieldMut(x_for_make⁰)
+//│ flow-analysis > call run⁰@result⁶#0 @ <root> -> FieldMut(x_for_make⁰), FieldSel(x_for_make⁰)
+//│ flow-analysis > call select⁰@result²#0 @ run² -> UnsafeEta
+//│ flow-analysis > call select⁰@result²#0 @ run¹ -> Pure
+//│ flow-analysis > call select⁰@result¹#0 @ run² -> UnsafeEta
+//│ flow-analysis > call select⁰@result¹#0 @ run¹ -> FieldSel(x_for_make⁰)
+//│ flow-analysis > <<< effect-analysis results <<<
+//│ = 5
+
+
+
+// This store runs when the closure is called, after the initializer has
+// returned. It changes a private field that the other closure reads.
+#config(liftDefns: None, flowBasedOpt: Some(FlowBasedOpt(logEffects: true, mono: true)))
+//│ flow-analysis > >>> effect-analysis results >>>
+//│ flow-analysis > <<< effect-analysis results <<<
+
+:checkIR
+:expect [1, 42]
+class State() with
+  private mut val x = 1
+  val read: () -> Int = () => this.x
+  val change: () -> Int = () =>
+    set this.x = 42
+    42
+private fun observe(s: State) =
+  let before = s.read()
+  s.change()
+  [before, s.read()]
+observe(new State())
+//│ flow-analysis > >>> effect-analysis results >>>
+//│ flow-analysis > function lambda¹#0 @ State⁰ -> UnsafeEta
+//│ flow-analysis > function lambda¹#0 @ result⁰ -> FieldMut(x⁰)
+//│ flow-analysis > function lambda⁰#0 @ State⁰ -> UnsafeEta
+//│ flow-analysis > function lambda⁰#0 @ result⁰ -> FieldSel(x⁰)
+//│ flow-analysis > function observe⁰#0 @ <root> -> FieldMut(x⁰), FieldSel(x⁰)
+//│ flow-analysis > call change@result²#0 @ <root> -> FieldMut(x⁰)
+//│ flow-analysis > call observe⁰@result⁴#0 @ <root> -> FieldMut(x⁰), FieldSel(x⁰)
+//│ flow-analysis > call read@result³#0 @ <root> -> FieldSel(x⁰)
+//│ flow-analysis > call read@result¹#0 @ <root> -> FieldSel(x⁰)
+//│ flow-analysis > <<< effect-analysis results <<<
+//│ = [1, 42]
