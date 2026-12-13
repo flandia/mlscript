@@ -272,7 +272,9 @@ fun counter(x: Int) =
 //│ ———————————————| Lowered IR |———————————————————————————————————————————————————————————————————————
 //│ let bump, Capture$scope0;
 //│ define Capture$scope0 as class Capture$scope0¹ {
+//│   val n$0⁰: ?;
 //│   constructor Capture$scope0⁰(n$0: ?) {
+//│     @js.plainField
 //│     define n$0⁰ as val n$0¹: ? = n$0;
 //│     end
 //│   }
@@ -305,7 +307,9 @@ resetCounter(41)
 //│ ———————————————| Lowered IR |———————————————————————————————————————————————————————————————————————
 //│ let reset, Capture$scope0;
 //│ define Capture$scope0 as class Capture$scope0³ {
+//│   val x$0⁰: ?;
 //│   constructor Capture$scope0²(x$0: ?) {
+//│     @js.plainField
 //│     define x$0⁰ as val x$0¹: ? = x$0;
 //│     end
 //│   }

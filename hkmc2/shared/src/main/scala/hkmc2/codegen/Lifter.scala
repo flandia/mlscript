@@ -593,11 +593,13 @@ class Lifter(topLevelBlk: Block)(using State, Raise, Config):
         val p = Param(FldFlags.empty.copy(isVal = true), varSym, N, Modulefulness.none, Nil)(varSym.toLoc)
         varSym.decl = S(p) // * Currently this is only accessed to create the class' toString method
         
+        // A capture is shared mutable storage. It has no user-defined
+        // accessors, so JS can keep using a plain property for the slot.
         val vd = ValDefn(
           tSym,
           fldSym,
           varSym.asSimpleRef
-        )(N, Nil)
+        )(N, Annot.PlainField()(N) :: Nil)
         
         (sym -> varSym, p, vd)
     
@@ -607,7 +609,9 @@ class Lifter(topLevelBlk: Block)(using State, Raise, Config):
       syntax.Cls,
       N,
       LoweredParamList.plain(sortedVars.iterator.map(_.param).toList)(N) :: Nil, None, Nil, Nil,
-      Nil,
+      // The constructor initializes these slots with ValDefns. Backends
+      // that allocate the object up front also need their field symbols.
+      sortedVars.iterator.map(v => v.valDefn.sym -> v.valDefn.tsym).toList,
       End(),
       sortedVars.iterator.foldLeft[Block](End()):
         case (acc, (_, _, vd)) => Define(vd, acc),

@@ -14,7 +14,9 @@ fun foo() =
 //│ ———————————————| Lowered IR |———————————————————————————————————————————————————————————————————————
 //│ let bar, Capture$scope0, bar$;
 //│ define Capture$scope0 as class Capture$scope0¹ {
+//│   val x$0⁰;
 //│   constructor Capture$scope0⁰(x$0) {
+//│     @js.plainField
 //│     define x$0⁰ as val x$0¹ = x$0;
 //│     end
 //│   }

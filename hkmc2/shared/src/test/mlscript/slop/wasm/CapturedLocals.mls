@@ -1,0 +1,41 @@
+:.
+
+// The writer and caller share a single slot in a generated capture class.
+// Wasm needs a field in the struct even though there is no source class.
+:noInline
+:lift
+:checkIR
+:flowBasedOpt off
+:expect 42
+private fun changed(i: Int): Int =
+  let x = 0
+  fun swap(): Int =
+    set x = i
+    i
+  swap()
+  x
+changed(42)
+//│ Wasm result:
+//│ = 42
+
+
+// Both slots have the same type. Both must preserve their identities
+// when a moves into b and a gets a new value.
+:noInline
+:lift
+:checkIR
+:flowBasedOpt off
+:expect 42
+class Counter(val n: Int32)
+private fun changeBoth(next: Counter): Int32 =
+  let a = new Counter(wasm.i32.const(1))
+  let b = new Counter(wasm.i32.const(2))
+  fun swap(): Int32 =
+    set b = a
+    set a = next
+    wasm.i32.const(0)
+  swap()
+  wasm.i32.sub(a.n, b.n)
+changeBoth(new Counter(wasm.i32.const(43)))
+//│ Wasm result:
+//│ = 42
