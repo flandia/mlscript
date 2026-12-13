@@ -70,6 +70,22 @@ private fun local(cap) =
 //│ = [21, 42]
 
 
+// The only read after swap is the qualifier. The local and its writer
+// must share the same storage when the writer moves out of scope.
+:checkIR
+:expect 3
+class Receiver(val n) with
+  class Inc(x) with
+    fun eval() = n + x
+private fun changeOwner() =
+  let o = new Receiver(40)
+  fun swap() = set o = new Receiver(1)
+  swap()
+  new o.Inc(2).eval()
+changeOwner()
+//│ = 3
+
+
 // A local subclass uses the parent selected at definition time.
 :checkIR
 :expect 42
@@ -105,6 +121,7 @@ abstract class Request with
   fun value(): Int
 
 :effectHandlers
+:lift
 :checkIR
 :expect 43
 class Frame(val n) with
@@ -116,5 +133,4 @@ private fun ask(o: Frame, h: Request) = new o.Ask(1).answer(h)
 handle h = Request with
   fun value()(k) = k(1) + 1
 ask(new Frame(40), h)
-//│ /!!!\ Option ':effectHandlers' requires ':lift'
 //│ = 43

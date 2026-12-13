@@ -264,8 +264,8 @@ class Lifter(topLevelBlk: Block)(using State, Raise, Config):
             case None => ()
             // Lowering may have saved the receiver of o.Base in a local.
             // An extends clause reads it when the class definition runs.
-            case Some(Select(Value.SimpleRef(_: TempSymbol) | Value.This(_: InnerSymbol), _)) =>
-              ignored += isym
+            case Some(Select(Value.SimpleRef(_: TempSymbol) | Value.This(_: ClassSymbol), _))
+                if !(config.target is CompilationTarget.Wasm) => ignored += isym
             case Some(RefOfDefn(S(s: (ClassSymbol | ModuleOrObjectSymbol)), _)) =>
               if nestedScopes.contains(s) then inheritanceTree += (s -> isym)
             case _ if !ignored.contains(isym) =>
@@ -330,7 +330,24 @@ class Lifter(topLevelBlk: Block)(using State, Raise, Config):
   // This rewrites code so that it's valid when lifted to the top level.
   // This way, no piece of code must be traversed by a BlockRewriter more than once.
   // Remark: This is why so much prior analysis is needed and is the main source of complexity in the lifter.
-  class BlockRewriter(superClass: Opt[LiftedClass])(using ctx: LifterCtxNew) extends ScopeRewriter:
+  class BlockRewriter(node: ScopeNode)(using ctx: LifterCtxNew) extends ScopeRewriter:
+    // Lowering can put super(args) inside a Scoped block when an argument
+    // needs a temporary. It still calls the parent of the enclosing class.
+    private lazy val parent = node.allAncestors.collectFirst:
+      case ScopeNode(obj = c: ScopedObject.Class) => c.cls.parentPath
+    .flatten
+    private lazy val superClass = parent.flatMap:
+      case RefOfDefn(S(dSym), _) => ctx.findScope(dSym).collect:
+        case c: LiftedClass => c
+      case _ => N
+
+    /** The lifted class has a top-level name. Its original receiver now
+      * travels to the super call as an argument.
+      */
+    def rewrittenParent: Opt[Path] = (parent, superClass) match
+      case (S(_: Select), S(base)) if base.cls.isInstanceMember =>
+        S(base.cls.sym.asMemberRef(base.cls.isym))
+      case _ => parent
     // Closure symbols that point to an initialized closure in this scope
     var activeClosures: Set[TempSymbol] = Set.empty
     // Map from block member symbols to initialized closures
@@ -374,7 +391,7 @@ class Lifter(topLevelBlk: Block)(using State, Raise, Config):
           r match
           case c @ Call(Value.RefLike(State.superSymbol), argss) => superClass match
             case S(sc) => applyArgss(argss): newArgs =>
-              sc.rewriteSuperCall(c, newArgs)(k)
+              sc.rewriteSuperCall(c, parent, newArgs)(k)
             case N => super.applyResult(c)(k)
           
           // A selected member belongs to the explicit receiver. Only a lifted
@@ -554,7 +571,9 @@ class Lifter(topLevelBlk: Block)(using State, Raise, Config):
     def rewrittenScope(id: ScopedInfo): RewrittenScope[?] =
       scopes.getOrElseUpdate(id, createRewritten(data.getNode(id))(using this))
 
-    /** References to definitions outside this block have no local rewrite. */
+    /** Find a local definition's rewrite, creating it on first use.
+      * References to definitions outside this block have no local rewrite.
+      */
     def findScope(id: ScopedInfo): Opt[RewrittenScope[?]] =
       if data.contains(id) then S(rewrittenScope(id)) else N
   
@@ -759,7 +778,7 @@ class Lifter(topLevelBlk: Block)(using State, Raise, Config):
       // fromThisObj.
       isyms ++ fromThisObj ++ fromCap
     
-    lazy val capturePaths =
+    lazy val capturePaths: Map[ScopedInfo, Path] =
       if thisCapturedLocals.isEmpty then Map.empty
       else Map(obj.toInfo -> capturePath)
     
@@ -860,19 +879,25 @@ class Lifter(topLevelBlk: Block)(using State, Raise, Config):
         .toMap
       defnPathsFromThisObj ++ fromParents
     
-    /** Arguments for the definitions, captures and locals that lifting moves out
-      * of scope. When lifting a member class, a selection supplies its owner.
-      * Direct references and generated wrappers use the lexical environment.
+    /** A selected class closes over the environment of its owner. For
+      * o.Mid.Leaf this includes outer receivers stored on o.Mid. Reading
+      * them from the caller would silently use a different instance.
       */
-    protected final def formatArgs(target: Opt[Path]): List[Arg] =
-      val defnsArgs = reqDefnsOrdered.map(d => ctx.defnsMap(d).asArg)
-      val captureArgs = capturesOrdered.map(c => ctx.capturesMap(c).asArg)
-      val localArgs = passedSymsOrdered.map: l =>
-        target match
-          case S(Select(qual, _)) if obj.owner.contains(l) => qual.asArg
-          case _ => ctx.symbolsMap(l).asArg
-      defnsArgs ::: captureArgs ::: localArgs
-    
+    protected final def formatArgs(target: Opt[Path]): List[Arg] = (target, obj.owner) match
+      case (S(Select(qual, _)), S(owner: ClassSymbol)) =>
+        val scope = ctx.rewrittenScope(owner)
+        def fromOwner(path: Path): Path = path match
+          case Value.This(`owner`) => qual
+          case s: Select => s.copy(qual = fromOwner(s.qual))(s.symbol, s.toLoc)(s.sanitize)
+          case _ => path
+        reqDefnsOrdered.map(d => fromOwner(scope.defnPaths(d).read).asArg) :::
+          capturesOrdered.map(c => fromOwner(scope.capturePaths(c)).asArg) :::
+          passedSymsOrdered.map(l => fromOwner(scope.symbolsMap(l).read).asArg)
+      case _ =>
+        reqDefnsOrdered.map(d => ctx.defnsMap(d).asArg) :::
+          capturesOrdered.map(c => ctx.capturesMap(c).asArg) :::
+          passedSymsOrdered.map(l => ctx.symbolsMap(l).asArg)
+
     final lazy val liftedFromStagedModule: Bool =
       node.allAncestors.exists:
         case ScopeNode(ScopedObject.Companion(comp, _), _, _) => comp.isStaged
@@ -950,7 +975,7 @@ class Lifter(topLevelBlk: Block)(using State, Raise, Config):
   
   class RewrittenScopedBlock(override val obj: ScopedObject.ScopedBlock)(using ctx: LifterCtxNew) extends RewrittenScope[Block](obj) with GenericRewrittenScope[Block]:
     override def rewriteImpl: LifterResult[Block] =
-      val rewriter = new BlockRewriter(N)
+      val rewriter = new BlockRewriter(node)
       
       // Remove symbols belonging to lifted scopes
       val liftedChildSyms = node.allChildNodes.collect:
@@ -967,7 +992,7 @@ class Lifter(topLevelBlk: Block)(using State, Raise, Config):
   
   class RewrittenLoop(override val obj: ScopedObject.Loop)(using ctx: LifterCtxNew) extends RewrittenScope[Block](obj) with GenericRewrittenScope[Block]:
     override def rewriteImpl: LifterResult[Block] =
-      val rewriter = new BlockRewriter(N)
+      val rewriter = new BlockRewriter(node)
       
       val rewritten = rewriter.rewrite(obj.body)
       val withCapture = addExtraSyms(rewritten)
@@ -975,7 +1000,7 @@ class Lifter(topLevelBlk: Block)(using State, Raise, Config):
   
   class RewrittenFunc(override val obj: ScopedObject.Func)(using ctx: LifterCtxNew) extends RewrittenScope[FunDefn](obj) with GenericRewrittenScope[FunDefn]:
     override def rewriteImpl: LifterResult[FunDefn] =
-      val rewriter = new BlockRewriter(N)
+      val rewriter = new BlockRewriter(node)
       
       val rewritten = rewriter.rewrite(obj.fun.body)
       val withCapture = addExtraSyms(rewritten)
@@ -1003,24 +1028,21 @@ class Lifter(topLevelBlk: Block)(using State, Raise, Config):
     override lazy val capturePath: Path = Select(obj.cls.isym.asThis, captureSym.id)(S(captureSym), N)(false)
     
     override def rewriteImpl: LifterResult[ClsLikeDefn] =
-      val liftedSuper = obj.cls.parentPath.flatMap:
-        case RefOfDefn(S(dSym),_) => ctx.findScope(dSym).collect:
-          case c: LiftedClass => c
-        case _ => N
-      
-      val rewriterCtor = new BlockRewriter(liftedSuper)
-      val rewriterPreCtor = new BlockRewriter(liftedSuper)
+      val rewriterCtor = new BlockRewriter(node)
+      val rewriterPreCtor = new BlockRewriter(node)
       val rewrittenCtor = rewriterCtor.rewrite(obj.cls.ctor)
       val rewrittenPrector = rewriterPreCtor.rewrite(obj.cls.preCtor)
       val ctorWithCap = initCaptureField(rewrittenCtor)
       val rewrittenPrivateFields = appendCaptureField(liftedObjsOrdered.map(liftedObjsSyms) ::: obj.cls.privateFields)
       
       val LifterResult(newMtds, extras) = rewriteMethods(node, obj.cls.methods)
-      if (obj.cls.ctor is ctorWithCap) && (obj.cls.preCtor is rewrittenPrector) &&
+      val parent = rewriterPreCtor.rewrittenParent
+      if (obj.cls.parentPath is parent) && (obj.cls.ctor is ctorWithCap) && (obj.cls.preCtor is rewrittenPrector) &&
           (obj.cls.privateFields is rewrittenPrivateFields) && (obj.cls.methods is newMtds)
       then LifterResult(obj.cls, Nil)
       else
         val newCls = obj.cls.copy(
+          parentPath = parent,
           ctor = ctorWithCap,
           preCtor = rewrittenPrector,
           privateFields = rewrittenPrivateFields,
@@ -1037,7 +1059,7 @@ class Lifter(topLevelBlk: Block)(using State, Raise, Config):
     override lazy val capturePath: Path = Select(obj.clsBody.isym.asThis, captureSym.id)(S(captureSym), N)(false)
       
     override def rewriteImpl: LifterResult[ClsLikeBody] =
-      val rewriterCtor = new BlockRewriter(N)
+      val rewriterCtor = new BlockRewriter(node)
       val rewrittenCtor = rewriterCtor.rewrite(obj.clsBody.ctor)
       val ctorWithCap = initCaptureField(rewrittenCtor)
       val rewrittenPrivateFields = appendCaptureField(liftedObjsOrdered.map(liftedObjsSyms) ::: obj.clsBody.privateFields)
@@ -1103,7 +1125,7 @@ class Lifter(topLevelBlk: Block)(using State, Raise, Config):
     
     // Definition with the auxiliary parameters merged into the first parameter list.
     private def mkFlattenedDefn: LifterResult[FunDefn] =  
-      val rewriter = new BlockRewriter(N)
+      val rewriter = new BlockRewriter(node)
       val newBod = rewriter.rewrite(fun.body)
       val withCapture = addExtraSyms(newBod)
       val newDefn = fun.copy(owner = N, sym = mainSym, dSym = mainDsym,
@@ -1294,15 +1316,15 @@ class Lifter(topLevelBlk: Block)(using State, Raise, Config):
         // Parameterized class: use Instantiate with original args + lifter args inserted after the first list
         k(Instantiate(inst.mut, path, argss.head :: formatArgs(S(inst.cls)) :: argss.tail)(inst.metadata, inst.toLoc))
     
-    def rewriteSuperCall(superCall: Call, argss: List[List[Arg]])(k: Result => Block): Block =
+    def rewriteSuperCall(superCall: Call, parent: Opt[Path], argss: List[List[Arg]])(k: Result => Block): Block =
       if obj.isObj then lastWords("tried to rewrite instantiate for an object")
       if isTrivial then k(superCall)
       else if cls.paramsOpt.isEmpty && cls.auxParams.isEmpty then
         // Paramless class: lifter args go directly into the Instantiate constructor
-        k(Call(superCall.fun, (formatArgs(N) ::: argss.head) ne_:: argss.tail)(CallMetadata.defaultMlsFun, superCall.toLoc))
+        k(Call(superCall.fun, (formatArgs(parent) ::: argss.head) ne_:: argss.tail)(CallMetadata.defaultMlsFun, superCall.toLoc))
       else
         // Parameterized class: use Instantiate with original args + lifter args inserted after the first list
-        k(Call(superCall.fun, argss.head ne_:: formatArgs(N) ne_:: argss.tail)(CallMetadata.mlsFunWithEffect, superCall.toLoc))
+        k(Call(superCall.fun, argss.head ne_:: formatArgs(parent) ne_:: argss.tail)(CallMetadata.mlsFunWithEffect, superCall.toLoc))
     
     def rewriteCall(c: Call, argss: NELs[List[Arg]])(k: Result => Block)(using ctx: LifterCtxNew): Block =
       if obj.isObj then lastWords("tried to rewrite instantiate for an object")
@@ -1335,13 +1357,8 @@ class Lifter(topLevelBlk: Block)(using State, Raise, Config):
         k(callFlattenedCtor)
     
     def rewriteImpl: LifterResult[ClsLikeDefn] =
-      val liftedSuper = obj.cls.parentPath.flatMap:
-        case RefOfDefn(S(dSym),_) => ctx.findScope(dSym).collect:
-          case c: LiftedClass => c
-        case _ => N
-      
-      val rewriterCtor = new BlockRewriter(liftedSuper)
-      val rewriterPreCtor = new BlockRewriter(liftedSuper)
+      val rewriterCtor = new BlockRewriter(node)
+      val rewriterPreCtor = new BlockRewriter(node)
       val rewrittenCtor = rewriterCtor.rewrite(obj.cls.ctor)
       
       // We must reference the VarSymbols in the PreCtor
@@ -1378,6 +1395,7 @@ class Lifter(topLevelBlk: Block)(using State, Raise, Config):
       val newCls = obj.cls.copy(
         owner = N,
         k = syntax.Cls, // turn objects into classes
+        parentPath = rewriterPreCtor.rewrittenParent,
         ctor = ctorWithDefns,
         preCtor = rewrittenPreCtor,
         privateFields = appendCaptureField(extraPrivSyms ::: obj.cls.privateFields),
@@ -1469,7 +1487,8 @@ class Lifter(topLevelBlk: Block)(using State, Raise, Config):
     
     root.children.foreach(c => ctx.rewrittenScope(c.obj.toInfo))
     
-    val topLevelRewriter = new ScopeRewriter
+    // The root can itself instantiate a member of a top-level class.
+    val topLevelRewriter = new BlockRewriter(root)
     
     val (syms, top) = root.obj.contents match
       case Scoped(syms, body) =>
@@ -1477,7 +1496,7 @@ class Lifter(topLevelBlk: Block)(using State, Raise, Config):
       case b => (Set.empty, b)
     
     val transformed = topLevelRewriter.applyBlock(top)
-    val newSyms = syms ++ topLevelRewriter.extraDefns.map(_.sym)
+    val newSyms = syms ++ topLevelRewriter.extraLocals ++ topLevelRewriter.extraDefns.iterator.map(_.sym)
     val withDefns = topLevelRewriter.extraDefns.foldLeft(transformed):
       case (acc, d) => Define(d, acc)
     Scoped(newSyms, withDefns)
