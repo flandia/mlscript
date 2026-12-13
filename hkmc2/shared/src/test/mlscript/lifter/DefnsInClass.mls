@@ -9,28 +9,25 @@ data class A(x) with
     fun getB() = x + y
   fun getA() = B(2).getB()
 //│ ———————————————| Lowered IR |———————————————————————————————————————————————————————————————————————
-//│ let B;
 //│ @data
-//│ define B as class B¹ {
-//│   private val A⁰;
-//│   val y⁰;
-//│   constructor B⁰(y, A) {
-//│     set B¹.this.A⁰ = A;
-//│     define y⁰ as val y¹ = y;
+//│ define A⁰ as class A² {
+//│   val x⁰;
+//│   constructor A¹(x) {
+//│     define x⁰ as val x¹ = x;
+//│     @data
+//│     define B⁰ as class B² {
+//│       val y⁰;
+//│       constructor B¹(y) {
+//│         define y⁰ as val y¹ = y;
+//│         end
+//│       }
+//│       method getB⁰ = fun getB¹() {
+//│         return +⁰(A².this.x¹, B².this.y¹)
+//│       }
+//│     };
 //│     end
 //│   }
-//│   method getB⁰ = fun getB¹() {
-//│     return +⁰(B¹.this.A⁰.x⁰, B¹.this.y¹)
-//│   }
-//│ };
-//│ @data
-//│ define A¹ as class A³ {
-//│   val x¹;
-//│   constructor A²(x) {
-//│     define x¹ as val x⁰ = x;
-//│     end
-//│   }
-//│   method getA⁰ = fun getA¹() { let tmp; set tmp = new B¹(2, A³.this); return tmp.getB¹() }
+//│   method getA⁰ = fun getA¹() { let tmp; set tmp = A².this.B¹(2); return tmp.getB¹() }
 //│ };
 //│ end
 //│ —————————————————| Output |—————————————————————————————————————————————————————————————————————————
@@ -59,11 +56,11 @@ new A().x()
 //│ define g as fun g⁰() {
 //│   return 2
 //│ };
-//│ define A⁴ as class A⁵ {
+//│ define A³ as class A⁴ {
 //│   val x²;
 //│   constructor() { define x² as val x³ = g⁰; end }
 //│ };
-//│ set tmp = new A⁵();
+//│ set tmp = new A⁴();
 //│ return tmp.x³()
 //│ —————————————————| Output |—————————————————————————————————————————————————————————————————————————
 //│ = 2

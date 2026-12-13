@@ -1045,6 +1045,10 @@ final case class ClsLikeDefn(
     c.methods.foreach: m =>
       m.dSym.irDefn = S(m)
   val defnSym = S(isym)
+  /** Does each instance of the enclosing class own this definition?
+    * A selection such as o.Inner gets the member of o, which can capture o.
+    */
+  def isInstanceMember: Bool = owner.exists(_.asCls.isDefined)
   override def equals(obj: Any): Bool = obj match
     case that: ClsLikeDefn => productIterator.sameElements(that.productIterator) &&
       configOverride == that.configOverride && annotations == that.annotations

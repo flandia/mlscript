@@ -1,0 +1,62 @@
+:.
+
+// The two owners contain different numbers. Passing this for o gives 3.
+:noInline
+:lift
+:checkIR
+:flowBasedOpt off
+:expect 42
+class Holder(x: Int32) with
+  private class Inner(y: Int32) with
+    fun answer(): Int32 = wasm.i32.add(x, y)
+  fun call(o: Holder): Int32 = new o.Inner(wasm.i32.const(2)).answer()
+new Holder(wasm.i32.const(1)).call(new Holder(wasm.i32.const(40)))
+//│ Wasm result:
+//│ = 42
+
+
+// The lifted helper must receive o, even when its only use is a qualifier.
+:noInline
+:lift
+:checkIR
+:flowBasedOpt off
+:expect 42
+class Server(x: Int32) with
+  private class Query(y: Int32) with
+    fun run(): Int32 = wasm.i32.add(x, y)
+  fun via(o: Server): Int32 =
+    fun later(): Int32 = new o.Query(wasm.i32.const(2)).run()
+    later()
+new Server(wasm.i32.const(1)).via(new Server(wasm.i32.const(40)))
+//│ Wasm result:
+//│ = 42
+
+
+// A reference can precede the definition of the owner in the lowered block.
+:noInline
+:lift
+:checkIR
+:flowBasedOpt off
+:expect 42
+class Public(x: Int32) with
+  class Produce(y: Int32) with
+    fun total(): Int32 = wasm.i32.add(x, y)
+private fun createPublic(o: Public): Int32 = new o.Produce(wasm.i32.const(2)).total()
+createPublic(new Public(wasm.i32.const(40)))
+//│ Wasm result:
+//│ = 42
+
+
+// A member constructor that needs no captures still moves to the top level.
+:noInline
+:lift
+:checkIR
+:flowBasedOpt off
+:expect 42
+class Missing(x: Int32) with
+  class Arg(y: Int32) with
+    fun total(): Int32 = y
+  fun via(o: Missing): Int32 = o.Arg(wasm.i32.const(42)).total()
+new Missing(wasm.i32.const(1)).via(new Missing(wasm.i32.const(40)))
+//│ Wasm result:
+//│ = 42

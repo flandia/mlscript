@@ -67,13 +67,16 @@ class UsedVarAnalyzer(b: Block, scopeData: ScopeData)(using State):
         case l: Label if l.loop =>
           accessed.refdDefns.add(l.label)
           applySubBlock(l.rest)
-        case d: Define => d.defn match
-          case v: ValDefn =>
-            applyDefn(v)
-            applySubBlock(d.rest)
-          case c @ ClsLikeDefn(k = syntax.Obj) =>
-            accessed.refdDefns.add(c.isym)
-          case _ => applySubBlock(d.rest)
+        case Define(defn, rest) =>
+          defn match
+            case v: ValDefn => applyDefn(v)
+            // The owner must carry the free variables of a member class.
+            // Its constructor can escape through a selection on the instance,
+            // even if the owner never instantiates it directly.
+            case c: ClsLikeDefn if (c.k is syntax.Obj) || c.isInstanceMember && !scopeData.getNode(c).isLifted =>
+              accessed.refdDefns.add(c.isym)
+            case _ => ()
+          applySubBlock(rest)
         
         case _ => super.applyBlock(b)
       
@@ -81,6 +84,11 @@ class UsedVarAnalyzer(b: Block, scopeData: ScopeData)(using State):
         case Value.SimpleRef(_: BuiltinSymbol) => super.applyPath(p)
         case RefOfDefn(SDSym(dSym), _) =>
           val node = scopeData.getNode(dSym)
+          // A lifted constructor takes its receiver as an argument. A helper
+          // that instantiates o.Inner must therefore also capture o.
+          def followRef(): Unit =
+            accessed.refdDefns.add(node.obj.toInfo)
+            super.applyPath(p)
           node.obj match
             // Here, we add an edge to a definition, even if it is the result of a field selection, if it is:
             // - Lifted, but not an object
@@ -89,16 +97,11 @@ class UsedVarAnalyzer(b: Block, scopeData: ScopeData)(using State):
             // Otherwise, we ignore the disambiguated symbol and traverse into the the selection's path. Once
             // we reach the "base" reference to an object, then we add a reference to that as required.
             
-            case ScopedObject.Func(isMethod = S(MethodKind.ModMethod)) =>
-              accessed.refdDefns.add(node.obj.toInfo)
-              super.applyPath(p)
-            case ScopedObject.Func(isMethod = N) =>
-              accessed.refdDefns.add(node.obj.toInfo)
-              super.applyPath(p)
+            case ScopedObject.Func(isMethod = S(MethodKind.ModMethod) | N) => followRef()
             case ScopedObject.ValDef(_) =>
               accessed.refdDefns.add(node.obj.toInfo)
-            case _ if node.isLifted && !isObj(node) => accessed.refdDefns.add(node.obj.toInfo)
-            case ScopedObject.ClassCtor(cls) if scopeData.getNode(cls).isLifted => accessed.refdDefns.add(node.obj.toInfo)
+            case _ if node.isLifted && !isObj(node) => followRef()
+            case ScopedObject.ClassCtor(cls) if scopeData.getNode(cls).isLifted => followRef()
             case _ => p match
               case _: Value.Ref => node.obj match
                 case c: ScopedObject.Class if c.isObj =>

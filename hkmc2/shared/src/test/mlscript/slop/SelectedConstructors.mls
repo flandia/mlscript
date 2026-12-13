@@ -1,0 +1,120 @@
+:.
+:js
+
+#config(inlining: None, liftDefns: Some(LiftDefns), flowBasedOpt: None)
+
+
+// Only the last construction uses the implicit receiver. A saved constructor
+// and a lifted helper must both keep the other instance.
+:checkIR
+:expect [42, 42, 42, 3]
+class Twin(val n) with
+  private class Child(m) with
+    fun answer() = m + n
+  fun test(o: Twin) =
+    let c = o.Child
+    fun inner() = new o.Child(2).answer()
+    [inner(), o.Child(2).answer(), new c(2).answer(), Child(2).answer()]
+new Twin(1).test(new Twin(40))
+//│ = [42, 42, 42, 3]
+
+
+// A constructor is stable on one object, even if a different object has
+// the same fields. Dynamic access has to see it as well.
+:checkIR
+:expect [42, 42, false, true]
+class Namespace(val n) with
+  class Item(x) with
+    fun answer() = n + x
+private fun via(o: Namespace) =
+  let ctor = o.Item
+  new ctor(2).answer()
+let one = new Namespace(40)
+let two = new Namespace(40)
+[via(one), one.("Item")(2).answer(), one.Item == two.Item, one.Item == one.Item]
+//│ = [42, 42, false, true]
+//│ one = Namespace(40)
+//│ two = Namespace(40)
+
+
+// Reading the owner precedes evaluating the argument. Each runs once.
+:checkIR
+:expect [12, 42]
+let trace = 0
+class Handler(val n) with
+  class Inc(x) with
+    fun eval() = n + x
+private fun from(): Handler =
+  set trace = trace * 10 + 1
+  new Handler(40)
+private fun arg() =
+  set trace = trace * 10 + 2
+  2
+private val answer = new (from().Inc)(arg()).eval()
+[trace, answer]
+//│ = [12, 42]
+//│ answer = 42
+//│ trace = 12
+
+
+// The only reference to cap is inside a member of a lifted class.
+:checkIR
+:expect [21, 42]
+private fun local(cap) =
+  class Nest(val n) with
+    class Extractor(x) with
+      fun answer() = cap + n + x
+  fun run(o: Nest) = new o.Extractor(1).answer()
+  run(new Nest(19))
+[local(1), local(22)]
+//│ = [21, 42]
+
+
+// A local subclass uses the parent selected at definition time.
+:checkIR
+:expect 42
+class Office(n) with
+  class Registrar(x) with
+    fun answer() = n + x
+private fun use(o: Office) =
+  class Worker extends o.Registrar(2)
+  new Worker().answer()
+use(new Office(40))
+//│ = 42
+
+
+#config(flowBasedOpt: Some(FlowBasedOpt(mono: false)))
+
+// Both partial applications capture the owner and the first argument.
+:checkIR
+:expect [20, 42]
+class Double(val n) with
+  class Partial(x)(y) with
+    fun get() = x + y + n
+private fun testPartial(o: Double) =
+  let f = o.Partial(1)
+  let g = new o.Partial(1)
+  [f(0).get(), g(22).get()]
+testPartial(new Double(19))
+//│ = [20, 42]
+
+
+// Resume inside a member method. It reads its owner and its own argument
+// after the effect. Adding one after k forces a non-tail resumption.
+abstract class Request with
+  fun value(): Int
+
+:effectHandlers
+:checkIR
+:expect 43
+class Frame(val n) with
+  class Ask(bias) with
+    fun answer(h: Request) =
+      let k = h.value()
+      n + k + bias
+private fun ask(o: Frame, h: Request) = new o.Ask(1).answer(h)
+handle h = Request with
+  fun value()(k) = k(1) + 1
+ask(new Frame(40), h)
+//│ /!!!\ Option ':effectHandlers' requires ':lift'
+//│ = 43
