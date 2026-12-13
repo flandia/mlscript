@@ -1,0 +1,75 @@
+:.
+:js
+#config(inlining: None, liftDefns: Some(LiftDefns), flowBasedOpt: Some(FlowBasedOpt(mono: true)))
+
+// There is no call yet. The lifted closure still needs its capture.
+:checkIR
+private fun take(x) = () => x
+
+:checkIR
+:expect 3
+take(3)()
+//│ = 3
+
+
+// Dropping the first argument changes where a later caller passes 42.
+:checkIR
+:expect 12
+private fun choose(dead, live) = live
+choose(0, 12)
+//│ = 12
+
+:checkIR
+:expect 42
+choose(0, 42)
+//│ = 42
+
+
+// The local caller discards the cell. A later caller reads it.
+:checkIR
+class Box(mut val n)
+private fun put(b, x) = set b.Box#n = x
+put(new mut Box(0), 12)
+
+:checkIR
+:expect 42
+let c = new mut Box(3)
+put(c, 42)
+c.n
+//│ = 42
+//│ c = Box(42)
+
+
+// This definition shadows choose for one block. The next call must
+// still reach the original choose.
+:localPrivateFuns
+:checkIR
+:expect 1
+private fun choose(keep, unused) = keep
+choose(1, 2)
+//│ = 1
+
+:checkIR
+:expect 42
+choose(0, 42)
+//│ = 42
+
+
+// Fusion also changes the representation that an earlier callee expects.
+:deforest mono
+:checkIR
+:expect 1
+data class Item(n)
+private fun get(b) = if b is Item(n) then n else 0
+get(Item(1))
+//│ deforest > >>> fusing >>>
+//│ deforest > <<< fusing <<<
+//│ = 1
+
+:deforest mono
+:checkIR
+:expect 42
+get(Item(42))
+//│ deforest > >>> fusing >>>
+//│ deforest > <<< fusing <<<
+//│ = 42

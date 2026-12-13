@@ -79,4 +79,4 @@ object DeadConstructorElim:
     eState: Elaborator.State,
     symbolPrinter: SymbolPrinter,
   ): Program = cfg.flowBasedOpt.fold(p):
-    FlowAnalysisBasedRewrite.rewriteWith(p, _, eta = false, dpe = false)
+    FlowAnalysisBasedRewrite.rewriteWith(p, Set.empty, _, eta = false, dpe = false)

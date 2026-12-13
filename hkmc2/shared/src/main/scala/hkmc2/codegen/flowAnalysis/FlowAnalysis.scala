@@ -84,6 +84,7 @@ object FlowAnalysis:
   
   def apply(
     pgrm: Program,
+    exposedSymbols: Set[ScopedSymbol],
     mono: Bool,
     nonAffineTracking: Bool,
     accumulatorTracking: Bool,
@@ -93,6 +94,7 @@ object FlowAnalysis:
     val pre = new FlowPreAnalyzer(pgrm)
     val collector = new FlowConstraintsCollector(
       pre,
+      exposedSymbols,
       mono,
       nonAffineTracking,
       accumulatorTracking,
@@ -550,7 +552,7 @@ class FlowPreAnalyzer(val pgrm: Program)(using
     val primitiveStratVar = ValVar.fresh("unknown", N, N)
     val definedClasses = MutSet.empty[ClassSymbol]
     val rootFunDefns = LinkedHashMap.empty[TermSymbol, FunDefn]
-    val exposedVals = LinkedHashSet.empty[TermSymbol]
+    val rootValDefns = LinkedHashMap.empty[TermSymbol, ValDefn]
     val funSymToFunDefn = MutMap.empty[TermSymbol, FunDefn]
     val matchScrutToMatchBlock = MutMap.empty[ResultId, Match]
     val unstableScrutinees = MutSet.empty[LocalVarSymbol]
@@ -876,13 +878,8 @@ class FlowPreAnalyzer(val pgrm: Program)(using
   
   override def applyValDefn(defn: ValDefn): Unit =
     ctxTracker.registerStratVar(defn.tsym, defn.tsym.nme)
-    // Lowering leaves worksheet bindings outside Scoped. The worksheet
-    // displays these values, so even a private cell has a potential reader.
     if ctxTracker.isTopLvlLikeModuleCtx then
-      val local = ctxTracker.getAllCtx.exists:
-        case InCtx.Scped(scope) => scope.syms.contains(defn.sym)
-        case _ => false
-      if !local || (defn.visibility is Visibility.Public) then res.exposedVals += defn.tsym
+      res.rootValDefns.addOne(defn.tsym -> defn)
     currentCaptureInfo.foreach(_.locallyDefined += defn.tsym)
     applyPath(defn.rhs)
   
@@ -941,6 +938,7 @@ end FlowPreAnalyzer
 
 class FlowConstraintsCollector(
   val preAnalyzer: FlowPreAnalyzer,
+  exposedSymbols: Set[ScopedSymbol],
   val mono: Bool,
   val nonAffineTracking: Bool,
   val accumulatorTracking: Bool,
@@ -1389,13 +1387,20 @@ class FlowConstraintsCollector(
           if mono || stratVar.generatedForFun.isEmpty
         do cc.constrain(stratVar, NonAffine)
 
-      for sym <- preAnalyzer.res.exposedVals do
-        cc.constrain(generatedVars(sym), UnknownCons)
+      // The worksheet displays even private values and later blocks can
+      // call private functions using their original calling convention.
+      def exposed(d: Defn): Bool = (d.visibility is Visibility.Public) || exposedSymbols(d.sym)
+
+      for
+        (tsym, defn) <- preAnalyzer.res.rootValDefns
+        if exposed(defn)
+      do
+        cc.constrain(generatedVars(tsym), UnknownCons)
 
       if mono then
         for
           (_, fun) <- preAnalyzer.res.rootFunDefns
-          if fun.visibility is Visibility.Public
+          if exposed(fun)
         do
           cc.constrain(generatedVars(fun.dSym), UnknownCons)
       else

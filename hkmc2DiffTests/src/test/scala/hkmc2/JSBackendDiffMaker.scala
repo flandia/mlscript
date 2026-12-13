@@ -24,6 +24,9 @@ abstract class JSBackendDiffMaker extends MLsDiffMaker:
   val showSanitizedJS = NullaryCommand("ssjs")
   val showJS = NullaryCommand("sjs")
   val showRepl = NullaryCommand("showRepl")
+  // Test whole-program rewrites by limiting private functions to the block
+  // that defines them. Ordinary worksheets keep them callable across blocks.
+  val localPrivateFuns = NullaryCommand("localPrivateFuns")
   val await = NullaryCommand("await")
   val traceJS = NullaryCommand("traceJS")
   val expect = Command("expect"): ln =>
@@ -103,6 +106,12 @@ abstract class JSBackendDiffMaker extends MLsDiffMaker:
         case _ => N
       .toList
     
+    val localFuns =
+      if localPrivateFuns.isSet && !inImport then
+        blk.stats.iterator.collect:
+          case f: TermDefinition if (f.k is syntax.Fun) && (f.visibility is Visibility.Private) => f.sym
+        .toSet[ScopedSymbol]
+      else Set.empty[ScopedSymbol]
     val symbolsToPreserve = definedValues(includeNonTerms = true).iterator.map(_._2).toSet
     
     Config.extractConfigFromStats(blk).givenIn {
@@ -134,6 +143,9 @@ abstract class JSBackendDiffMaker extends MLsDiffMaker:
       
       val optimized = ltl.givenIn:
         val customPipeline = new CompilationPipeline:
+          // Keep the optimized definitions available for cross-unit inlining,
+          // as in file compilation. Only names left in the worksheet escape.
+          override def extraSymbolsToPreserveFrom(prog: Program): Set[ScopedSymbol] = localFuns
           private var lastShownIR: Str = null
           private var lastShownTree: Str = null
           private var passIdx = 0
@@ -183,7 +195,7 @@ abstract class JSBackendDiffMaker extends MLsDiffMaker:
                 outputDebugSection("Lowered IR", irStr, config.debug.out)
             else DebugOutputHandler.showIR(prog, false, blockPrinter, output.ColWidth)(outputDebugSection)(using config, irPrintingScp)
             super.preOptimizeHook(prog)
-        customPipeline.run(lowered, print, symbolsToPreserve, dtl)
+        customPipeline.run(lowered, print, symbolsToPreserve -- localFuns, dtl)
       
       if checkIR.isSet then
         BlockChecker().applyProgram(optimized)
@@ -200,6 +212,11 @@ abstract class JSBackendDiffMaker extends MLsDiffMaker:
       processIRBlock(optimized, definedValues, symbolsToPreserve)
       
       }
+    if localFuns.nonEmpty then
+      curCtx = curCtx.copy(env = curCtx.env.filterNot:
+        case (_, Elaborator.Ctx.RefElem(sym: BlockMemberSymbol)) => localFuns(sym)
+        case _ => false
+      )
   end processTerm
   
   type ComputeDefinedValues = (includeNonTerms: Bool) => Ls[(Str, ScopedSymbol, Opt[Str])]

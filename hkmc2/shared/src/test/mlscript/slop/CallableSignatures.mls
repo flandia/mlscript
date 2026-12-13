@@ -54,6 +54,7 @@ partiallyApply(1)(2)
 //│ = 3
 
 // Both the monomorphic original and specialized copies must reflect removed parameters.
+:localPrivateFuns
 :noInline
 :flowBasedOpt mono
 :soir

@@ -168,4 +168,4 @@ object EtaExpansion:
     eState: Elaborator.State,
     symbolPrinter: SymbolPrinter,
   ): Program = cfg.flowBasedOpt.fold(p):
-    FlowAnalysisBasedRewrite.rewriteWith(p, _, dpe = false, dce = false)
+    FlowAnalysisBasedRewrite.rewriteWith(p, Set.empty, _, dpe = false, dce = false)

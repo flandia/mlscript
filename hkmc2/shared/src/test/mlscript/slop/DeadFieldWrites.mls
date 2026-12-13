@@ -1,4 +1,5 @@
 :.
+:localPrivateFuns
 :js
 
 #config(inlining: None, liftDefns: Some(LiftDefns), flowBasedOpt: Some(FlowBasedOpt(debugDce: true, mono: true)))

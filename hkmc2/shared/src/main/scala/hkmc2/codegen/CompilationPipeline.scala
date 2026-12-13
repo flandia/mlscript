@@ -26,6 +26,11 @@ class CompilationPipeline(using Config, Raise, State, Ctx, SymbolPrinter):
     val blk = pass(prog.main)
     if blk is prog.main then prog else Program(prog.imports, blk)
   
+  /** Lower and optimize a program. Include in `symbolsToPreserve` any bindings
+    * clients can still use through the original interface, including private
+    * worksheet bindings. A symbol kept only for inlining by another unit
+    * belongs in [[extraSymbolsToPreserveFrom]]. Such clients see the updated IR.
+    */
   def run(prog: Program, printer: Program => Str, symbolsToPreserve: Set[ScopedSymbol], otl: TL)(using TL): Program =
     var result = prog
     inline def runPass(passName: Str)(inline transform: Program => Program) =
@@ -52,8 +57,7 @@ class CompilationPipeline(using Config, Raise, State, Ctx, SymbolPrinter):
         case None => prog
         case Some(dCfg) =>
           flowAnalysis.FlowAnalysis.mkTraceLogger(dCfg.config, "deforest > ", outerTl.sink)(using outerTl.debugPrinter).givenIn:
-            deforest.Deforest(prog, additionalTopLevelSymbols =
-              symbolsToPreserve.collect{case s: semantics.LocalVarSymbol => s})
+            deforest.Deforest(prog, symbolsToPreserve)
     runPass("HandlerLowering"): prog =>
       HandlerLowering(new HandlerPaths, config.effectHandlers).translateProgram(prog)
     // Create wrapper-local async thunks after handler lowering has recorded the
@@ -84,7 +88,8 @@ class CompilationPipeline(using Config, Raise, State, Ctx, SymbolPrinter):
     // which can simplify the variables in branch bodies,
     // see hkmc2/shared/src/test/mlscript/dead-param-elim/todos.mls
     
-    runPass("FlowAnalysisBasedRewrite")(otl.givenIn(FlowAnalysisBasedRewrite.apply))
+    runPass("FlowAnalysisBasedRewrite"): prog =>
+      otl.givenIn(FlowAnalysisBasedRewrite(prog, symbolsToPreserve))
     
     runPass("WorkerWrapper")(WorkerWrapper(preservedSymbols, otl, printer))
     

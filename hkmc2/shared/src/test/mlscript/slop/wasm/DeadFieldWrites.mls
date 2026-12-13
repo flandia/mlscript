@@ -1,4 +1,5 @@
 :.
+:localPrivateFuns
 
 // Wasm stores the unboxed value in a struct field. Discarding the store to
 // a must still evaluate the Int32-producing call exactly once.
