@@ -59,7 +59,7 @@ use(bump)
 //│ flow-analysis > function lambda⁰#0 @ lambda² -> Pure
 //│ flow-analysis > function lambda⁰#0 @ lambda¹ -> Pure
 //│ flow-analysis > function use⁰#0 @ use² -> UnsafeEta
-//│ flow-analysis > function use⁰#0 @ use³ -> FieldSel(k_for_use⁰), UnsafeEta
+//│ flow-analysis > function use⁰#0 @ use³ -> UnsafeEta
 //│ flow-analysis > function use⁰#0 @ use¹ -> Pure
 //│ flow-analysis > call +⁰@result²#0 @ bump² -> Pure
 //│ flow-analysis > call +⁰@result²#0 @ bump¹ -> Pure
@@ -181,7 +181,7 @@ private fun use(k) = new Delayed(k).run()
 //│ flow-analysis > function lambda⁰#0 @ use³.result⁰ -> FieldSel(k_for_use⁰), UnsafeEta
 //│ flow-analysis > function lambda⁰#0 @ use⁰.result⁰ -> Pure
 //│ flow-analysis > function use¹#0 @ use² -> UnsafeEta
-//│ flow-analysis > function use¹#0 @ use³ -> FieldSel(k_for_use⁰), FieldSel(run_for_use⁰), UnsafeEta
+//│ flow-analysis > function use¹#0 @ use³ -> UnsafeEta
 //│ flow-analysis > function use¹#0 @ use⁰ -> UnsafeEta
 //│ flow-analysis > call +⁰@result³#0 @ bump² -> Pure
 //│ flow-analysis > call +⁰@result³#0 @ bump¹ -> Pure

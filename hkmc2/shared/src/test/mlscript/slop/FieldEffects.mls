@@ -113,7 +113,7 @@ fun expose(n) =
   unknown(o)
   [readX(o), readY(o)]
 //│ flow-analysis > >>> effect-analysis results >>>
-//│ flow-analysis > function expose⁰#0 @ <root> -> FieldSel(y_for_expose⁰), UnsafeEta
+//│ flow-analysis > function expose⁰#0 @ <root> -> UnsafeEta
 //│ flow-analysis > function readX⁰#0 @ <root> -> Pure
 //│ flow-analysis > function readY⁰#0 @ <root> -> FieldSel(y_for_expose⁰)
 //│ flow-analysis > call readX⁰@result¹#0 @ <root> -> Pure
@@ -192,12 +192,12 @@ main()
 //│ flow-analysis > function lambda²#0 @ <root> -> Pure
 //│ flow-analysis > function lambda¹#0 @ <root> -> Pure
 //│ flow-analysis > function lambda⁰#0 @ <root> -> UnsafeEta
-//│ flow-analysis > function main⁰#0 @ <root> -> FieldMut(f_for_main⁰), FieldSel(f_for_main⁰), UnsafeEta
+//│ flow-analysis > function main⁰#0 @ <root> -> UnsafeEta
 //│ flow-analysis > function read⁰#0 @ <root> -> FieldSel(f_for_main⁰), UnsafeEta
 //│ flow-analysis > call f@result¹#0 @ <root> -> UnsafeEta
 //│ flow-analysis > call lambda$⁰@result²#0 @ <root> -> Pure
 //│ flow-analysis > call lambda²@result⁰#0 @ <root> -> Pure
-//│ flow-analysis > call main⁰@result⁵#0 @ <root> -> FieldMut(f_for_main⁰), FieldSel(f_for_main⁰), UnsafeEta
+//│ flow-analysis > call main⁰@result⁵#0 @ <root> -> UnsafeEta
 //│ flow-analysis > call read⁰@result³#0 @ <root> -> FieldSel(f_for_main⁰), UnsafeEta
 //│ flow-analysis > call saved⁰@result⁴#0 @ <root> -> Pure
 //│ flow-analysis > <<< effect-analysis results <<<
@@ -225,12 +225,12 @@ fun check() =
   saved()
 check()
 //│ flow-analysis > >>> effect-analysis results >>>
-//│ flow-analysis > function check⁰#0 @ <root> -> FieldSel(x_for_check⁰), UnsafeEta
+//│ flow-analysis > function check⁰#0 @ <root> -> UnsafeEta
 //│ flow-analysis > function lambda$⁰#0 @ <root> -> Pure
 //│ flow-analysis > function lambda$⁰#1 @ <root> -> Pure
 //│ flow-analysis > function lambda⁰#0 @ <root> -> Pure
 //│ flow-analysis > function snapshot⁰#0 @ <root> -> FieldSel(x_for_check⁰)
-//│ flow-analysis > call check⁰@result⁵#0 @ <root> -> FieldSel(x_for_check⁰), UnsafeEta
+//│ flow-analysis > call check⁰@result⁵#0 @ <root> -> UnsafeEta
 //│ flow-analysis > call lambda$⁰@result¹#0 @ <root> -> Pure
 //│ flow-analysis > call lambda⁰@result⁰#0 @ <root> -> Pure
 //│ flow-analysis > call overwrite⁰@result³#0 @ <root> -> UnsafeEta
